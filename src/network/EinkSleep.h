@@ -38,4 +38,7 @@ bool isTimerWake();
 // panel up (only called when there is something new to draw).
 [[noreturn]] void runTimerWake(GfxRenderer& renderer, void (*beginDisplay)());
 
+// Bench test: the same refresh, awake, without sleeping (CMD:ESLPTEST).
+void refreshNow(GfxRenderer& renderer);
+
 }  // namespace einksleep

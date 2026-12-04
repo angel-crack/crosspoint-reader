@@ -938,6 +938,14 @@ void loop() {
         uint8_t* buf = display.getFrameBuffer();
         logSerial.write(buf, bufferSize);
         logSerial.printf("SCREENSHOT_END\n");
+      } else if (cmd == "ESLPLOG") {
+        logSerial.printf("ESLPLOG_START\n");
+        Storage.readFileToStream("/.crosspoint/eink-sleep.log", logSerial);
+        logSerial.printf("ESLPLOG_END\n");
+      } else if (cmd == "ESLPTEST") {
+        einksleep::refreshNow(renderer);
+      } else if (cmd == "SLEEP") {
+        enterDeepSleep();  // same path as the power button (bench testing)
       }
     }
   }
