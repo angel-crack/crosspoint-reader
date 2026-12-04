@@ -11,6 +11,7 @@
 #include <cstddef>
 
 #include "MappedInputManager.h"
+#include "EinkActivity.h"
 #include "NetworkModeSelectionActivity.h"
 #include "SilentRestart.h"
 #include "WifiSelectionActivity.h"
@@ -167,9 +168,15 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
   networkMode = mode;
   isApMode = (mode == NetworkMode::CREATE_HOTSPOT);
 
-  if (mode == NetworkMode::CONNECT_CALIBRE) {
+  if (mode == NetworkMode::CONNECT_CALIBRE || mode == NetworkMode::EINK_SCREENS) {
+    std::unique_ptr<Activity> next;
+    if (mode == NetworkMode::EINK_SCREENS) {
+      next = std::make_unique<EinkActivity>(renderer, mappedInput);
+    } else {
+      next = std::make_unique<CalibreConnectActivity>(renderer, mappedInput);
+    }
     startActivityForResult(
-        std::make_unique<CalibreConnectActivity>(renderer, mappedInput), [this](const ActivityResult& result) {
+        std::move(next), [this](const ActivityResult& result) {
           state = WebServerActivityState::MODE_SELECTION;
 
           startActivityForResult(std::make_unique<NetworkModeSelectionActivity>(renderer, mappedInput),

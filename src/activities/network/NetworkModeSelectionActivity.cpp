@@ -10,7 +10,8 @@
 namespace fui = freeink::ui;
 
 namespace {
-constexpr StrId menuItems[NetworkModeSelectionActivity::MENU_ITEM_COUNT] = {
+constexpr int STOCK_COUNT = NetworkModeSelectionActivity::MENU_ITEM_COUNT - 1;
+constexpr StrId menuItems[STOCK_COUNT] = {
     StrId::STR_JOIN_NETWORK,
     StrId::STR_CALIBRE_WIRELESS,
     StrId::STR_CREATE_HOTSPOT,
@@ -18,7 +19,7 @@ constexpr StrId menuItems[NetworkModeSelectionActivity::MENU_ITEM_COUNT] = {
     StrId::STR_USB_DRIVE,
 #endif
 };
-constexpr StrId menuDescs[NetworkModeSelectionActivity::MENU_ITEM_COUNT] = {
+constexpr StrId menuDescs[STOCK_COUNT] = {
     StrId::STR_JOIN_DESC,
     StrId::STR_CALIBRE_DESC,
     StrId::STR_HOTSPOT_DESC,
@@ -26,7 +27,7 @@ constexpr StrId menuDescs[NetworkModeSelectionActivity::MENU_ITEM_COUNT] = {
     StrId::STR_USB_DRIVE_DESC,
 #endif
 };
-constexpr UIIcon menuIcons[NetworkModeSelectionActivity::MENU_ITEM_COUNT] = {
+constexpr UIIcon menuIcons[STOCK_COUNT] = {
     UIIcon::Wifi,
     UIIcon::Library,
     UIIcon::Hotspot,
@@ -39,13 +40,19 @@ constexpr UIIcon menuIcons[NetworkModeSelectionActivity::MENU_ITEM_COUNT] = {
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiListActivity("NetworkModeSelection", renderer, mappedInput) {
   // Entirely static, so built once here rather than every buildScreen() call.
-  for (int i = 0; i < MENU_ITEM_COUNT; i++) {
+  fui::ListItem eink;
+  eink.label = "Pantallas eink";
+  eink.subtitle = "Tu agenda, tickets y finanzas desde eink.negentropix.app";
+  eink.icon = listIconFor(UIIcon::Wifi, 32);
+  eink.actionValue = EINK_ROW;
+  rowItems_[EINK_ROW] = eink;
+  for (int i = 0; i < STOCK_COUNT; i++) {
     fui::ListItem item;
     item.label = I18N.get(menuItems[i]);
     item.subtitle = I18N.get(menuDescs[i]);
     item.icon = listIconFor(menuIcons[i], 32);  // subtitle rows carry the larger icon
-    item.actionValue = static_cast<int16_t>(i);
-    rowItems_[i] = item;
+    item.actionValue = static_cast<int16_t>(i + 1);
+    rowItems_[i + 1] = item;
   }
 }
 
@@ -59,7 +66,7 @@ void NetworkModeSelectionActivity::activateIndex(const int index) {
   app.clearTapFlash();
   nav.selected = index;
 
-  onModeSelected(static_cast<NetworkMode>(index));
+  onModeSelected(index == EINK_ROW ? NetworkMode::EINK_SCREENS : static_cast<NetworkMode>(index - 1));
 }
 
 void NetworkModeSelectionActivity::buildScreen(UiScreen& screen) {

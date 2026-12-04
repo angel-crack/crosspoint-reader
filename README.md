@@ -1,5 +1,18 @@
 # CrossPoint Reader
 
+> **This fork (angel-crack/crosspoint-reader, branch `eink-client`)** is CrossPoint Reader 2.0.0 plus a
+> client for [eink.negentropix.app](https://eink.negentropix.app), a personal dashboard server.
+> Everything else is upstream CrossPoint, under its MIT license.
+>
+> - **Where:** File Transfer → **Pantallas eink** (`src/activities/network/EinkActivity.*`).
+> - **Pairing:** the reader shows a 6-character code; enter it in the web (Lectores → Emparejar lector).
+>   The device token is kept in NVS, namespace `eink`.
+> - **Feed:** `GET /api/device/feed` (v1: screens with a title and text lines), refreshed every
+>   `refreshMinutes`; the page buttons move between screens, Confirm refreshes, Back leaves.
+> - **TLS:** HTTPS is verified against ISRG Root X1/X2 (`src/network/EinkRootCerts.h`); the build env
+>   `x4pro-eink` enables SHA-384 in wolfSSL for the server's ECDSA P-384 chain.
+> - **Build:** `pio run -e x4pro-eink`
+
 [![Fund contributors](https://img.shields.io/badge/%F0%9F%91%91_Fund_contributors-royalty.dev-BB953A?style=for-the-badge&labelColor=1a1a1a)](https://app.royalty.dev/crosspoint-reader/crosspoint-reader)
 
 CrossPoint is open-source e-reader firmware - community-built, fully hackable, free forever. It's maintained by a growing community of developers and readers who believe your device should do what you want - not what a manufacturer decided for you.
