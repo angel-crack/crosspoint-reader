@@ -28,6 +28,7 @@
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/EinkSleep.h"
 #include "images/Logo120.h"
 #include "images/MoonIcon.h"
 
@@ -685,6 +686,9 @@ void releaseSdFontCachesForDecode(const GfxRenderer& renderer) {
 
 void SleepActivity::onEnter() {
   Activity::onEnter();
+
+  // The owner's eink.negentropix.app screens, when turned on in the web.
+  if (einksleep::drawCached(renderer)) return;
 
   const bool renderQuickResume =
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||

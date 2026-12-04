@@ -1,0 +1,41 @@
+#pragma once
+
+#include <cstdint>
+
+class GfxRenderer;
+
+/**
+ * Sleep screen from eink.negentropix.app.
+ *
+ * When the owner turns it on in the web, the reader sleeps showing a 1-bit
+ * picture of the chosen screens (the panel keeps it without power). A timer
+ * wakes the chip every few minutes; runTimerWake() then joins the last WiFi,
+ * asks for the picture with If-None-Match, redraws only if it changed and goes
+ * back to sleep, without starting the UI. The power button wakes normally.
+ *
+ * State: NVS namespace "eink" (token, sleepOn, sleepSecs, etag) and the last
+ * picture on the SD card; retry backoff and the WiFi channel live in RTC memory.
+ */
+namespace einksleep {
+
+// The feed says whether the sleep screen is on and how often to refresh it.
+void saveFromFeed(bool enabled, uint32_t refreshSeconds);
+
+// Paired, on, and a picture cached: the next sleep shows it.
+bool showsSleepScreen();
+
+// Sleep entry: draws the cached picture. False when off or nothing cached yet.
+bool drawCached(GfxRenderer& renderer);
+
+// Just before deep sleep: arms the timer wake when paired. `fromButton` resets
+// the retry backoff and schedules an early refresh if the picture is stale.
+void armTimer(bool fromButton);
+
+// True when this boot is a timer wake meant for us.
+bool isTimerWake();
+
+// The whole timer-wake cycle; ends in deep sleep. `beginDisplay` brings the
+// panel up (only called when there is something new to draw).
+[[noreturn]] void runTimerWake(GfxRenderer& renderer, void (*beginDisplay)());
+
+}  // namespace einksleep

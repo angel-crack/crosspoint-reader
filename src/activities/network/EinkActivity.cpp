@@ -16,6 +16,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/EinkRootCerts.h"
+#include "network/EinkSleep.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
@@ -230,6 +231,7 @@ void EinkActivity::fetchFeed() {
   screens = std::move(fresh);
   page = std::min(page, static_cast<int>(screens.size()) - 1);
   refreshMinutes = std::max(1, static_cast<int>(doc["refreshMinutes"] | 15));
+  einksleep::saveFromFeed(doc["sleep"]["enabled"] | false, doc["sleep"]["refreshSeconds"] | 300);
   updatedAt = clockOf(doc["serverTime"] | "");
   feedError.clear();
   nextFetchAt = millis() + refreshMinutes * 60000UL;
