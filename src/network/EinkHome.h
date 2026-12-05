@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 /**
@@ -49,16 +50,71 @@ struct Data {
   std::vector<TabScreen> screens;
 };
 
+// GET /api/device/tab/{trabajo|vida}: sections of typed blocks (x4-flasher
+// backend/app/tabs.py). Rows, events and progress bars carry their tenant so
+// the tab can filter its cached copy.
+enum class BlockType : uint8_t { Event, List, Metric, Progress };
+
+struct Row {
+  std::string label, value, badge, kind, id, tenantId;
+};
+
+struct Block {
+  BlockType type = BlockType::List;
+  std::string time, end, title, tenant, tenantId, location, id;  // event
+  std::string label, value, sub;                                 // metric / progress
+  int pct = 0;
+  std::vector<Row> rows;  // list
+};
+
+struct Section {
+  std::string id, title, empty, error;
+  std::vector<Block> blocks;
+};
+
+struct Tenant {
+  std::string id, shortName, name;
+};
+
+struct TabData {
+  bool valid = false;
+  std::string updatedAt;
+  std::string notice;
+  std::vector<Tenant> tenants;
+  std::vector<Section> sections;
+};
+
+// GET /api/device/item/{kind}/{id}: one ticket (GCI), task or event.
+struct Item {
+  bool valid = false;
+  std::string kind, title, subtitle;
+  std::vector<std::pair<std::string, std::string>> fields;    // label, value
+  std::vector<std::pair<std::string, std::string>> sections;  // title, plain text
+};
+
+bool parseTab(const std::string& json, TabData& out);
+bool parseItem(const std::string& json, Item& out);
+
 bool paired();
 bool loadCache(Data& out);
 
-// Worker refresh. maybeStart() starts one when paired, a WiFi is saved, the
-// cache is older than 5 minutes and the last try was over 5 minutes ago (force
-// skips the age checks). take() returns true once, on the main task, when a
-// refresh brought new data (already saved and parsed into out).
+// Worker refresh of Hoy and the Trabajo / Vida tabs. maybeStart() starts one
+// when paired, a WiFi is saved, the cache is older than 5 minutes and the last
+// try was over 5 minutes ago (force skips the age checks). take() runs once on
+// the main task when the refresh ends: it saves what came and returns TOOK_*
+// bits (Hoy parsed into out; tabs saved for loadTab).
+enum : int { TOOK_HOME = 1, TOOK_TRABAJO = 2, TOOK_VIDA = 4 };
 bool maybeStart(const Data& current, bool force = false);
 bool running();
-bool take(Data& out);
+int take(Data& out);
+// The cached tab JSON (0 = trabajo, 1 = vida; GET /api/device/tab/...).
+bool loadTab(int tab, std::string& body);
+
+// One item for a detail screen (GET /api/device/item/{kind}/{id}) on the same
+// worker. takeItem() returns 0 while it runs, then the HTTP code (< 0: no
+// WiFi / no clock / network error) with the body.
+bool startItem(const std::string& kind, const std::string& id);
+int takeItem(std::string& body);
 
 // From the sleep screen's timer wake (WiFi already up, main task).
 void refreshOnTimerWake(const std::string& token);

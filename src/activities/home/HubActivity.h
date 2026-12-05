@@ -77,6 +77,25 @@ class HubActivity final : public Activity {
   unsigned long nextRefreshCheck = 0;
 
   einkhome::Data data;
+  // Trabajo / Vida as typed blocks (0 = trabajo, 1 = vida), cached on the SD card.
+  einkhome::TabData tabData[2];
+  std::string tenantFilter;  // Trabajo: "" = all tenants
+  int tabPage = 0;
+  std::vector<int> tabPageStarts;  // first piece of each page; written by render
+  struct ItemRef {
+    std::string kind, id;
+  };
+  std::vector<ItemRef> itemRefs;  // tap targets of the shown page; written by render
+  struct Piece {
+    uint8_t kind;
+    int16_t sec;
+    const einkhome::Block* b;
+    const einkhome::Block* b2;  // metric pair
+    const einkhome::Row* r;
+    bool lastInBlock;
+    int h;
+  };
+  std::vector<Piece> pieces;  // render only
   std::vector<BookInfo> books;
   std::vector<Entry> leerEntries;
   std::vector<Entry> masEntries;
@@ -86,7 +105,7 @@ class HubActivity final : public Activity {
   void buildEntries();
   void activate(int action);
   void launch(int action);
-  void prepareCovers();
+  bool prepareCovers();
   std::vector<const einkhome::TabScreen*> tabScreens() const;
 
   // Drawing (render task)
@@ -103,6 +122,14 @@ class HubActivity final : public Activity {
   void renderHoy(int width, int top, int bottom);
   void renderLeer(int width, int top, int bottom);
   void renderData(int width, int top, int bottom);
+  void loadTabs(int which);
+  bool blockVisible(const std::string& tenantId) const;
+  void buildPieces(const einkhome::TabData& d);
+  int layoutPage(const einkhome::TabData& d, int start, int top, int bottom, int width, bool draw);
+  void drawPiece(const einkhome::TabData& d, const Piece& p, int x, int y, int w);
+  int sectionHeaderH() const;
+  void drawSectionHeader(const einkhome::Section& s, int x, int y, int w, bool cont);
+  void renderTab(int width, int top, int bottom);
   void renderMas(int width, int top, int bottom);
   void renderList(const std::vector<Entry>& entries, int x, int y, int width, int rowH, int bottom);
   mutable size_t targetsFocusCount = 0;

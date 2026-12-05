@@ -17,6 +17,7 @@
 #include <esp_system.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -24,6 +25,7 @@
 #include "HapticFeedback.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
+#include "activities/home/HubDetailActivity.h"
 #include "activities/network/EinkActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
 #include "components/UITheme.h"
@@ -76,7 +78,13 @@ enum : int {
   A_SYSTEM,
   A_EINK,
   A_BOOT,
+  A_FILTER = 400,  // + tenant index (0 = all)
+  A_ITEM = 500,    // + itemRefs index
 };
+
+enum : uint8_t { P_HEAD, P_EVENT, P_ROW, P_METRIC, P_PROGRESS, P_TEXT };
+constexpr int CARD_PAD = 16;  // inside a section card
+constexpr int CARD_END = 8;   // under the last piece of a card
 
 // The tab survives the silent reboot that WiFi screens do on exit (RTC_NOINIT
 // keeps it through a software reset; a cold boot or wake lands on Hoy).
@@ -86,6 +94,7 @@ RTC_NOINIT_ATTR uint8_t savedTab;
 bool ramTabValid = false;
 HubTab ramTab = HubTab::Hoy;
 int requestedTab = -1;
+int benchAction = -1;  // CMD:GOTO: an action to run once the hub has drawn (-2: first ticket)
 
 void rememberTab(HubTab t) {
   ramTab = t;
@@ -145,6 +154,12 @@ void HubActivity::benchGoto(const char* name) {
       return;
     }
   }
+  if (strncmp(name, "filtro", 6) == 0 || strcmp(name, "ticket") == 0) {
+    benchAction = name[0] == 't' ? -2 : A_FILTER + atoi(name + 6);
+    requestTab(HubTab::Trabajo);
+    activityManager.goHome();
+    return;
+  }
   if (strcmp(name, "ajustes") == 0) activityManager.goToSettings();
   else if (strcmp(name, "sistema") == 0) activityManager.goToSettings(SettingsSection::General);
   else if (strcmp(name, "controles") == 0) activityManager.goToSettings(SettingsSection::Controls);
@@ -177,6 +192,14 @@ void HubActivity::onEnter() {
     }
   }
   einkhome::loadCache(data);
+  loadTabs(3);
+  {
+    Preferences prefs;
+    if (prefs.begin("hub", true)) {
+      tenantFilter = prefs.getString("tenant", "").c_str();
+      prefs.end();
+    }
+  }
 
   books.clear();
   for (const RecentBook& b : RECENT_BOOKS.getBooks()) {
@@ -225,11 +248,21 @@ void HubActivity::buildEntries() {
   masEntries.push_back({"Al encender", bootBook ? "Último libro" : "Hoy", A_BOOT});
 }
 
+void HubActivity::loadTabs(const int which) {
+  for (int i = 0; i < 2; i++) {
+    if (!(which & (1 << i))) continue;
+    std::string body;
+    einkhome::TabData d;
+    if (einkhome::loadTab(i, body) && einkhome::parseTab(body, d)) tabData[i] = std::move(d);
+  }
+}
+
 void HubActivity::setTab(const HubTab t) {
   if (t == tab) return;
   tab = t;
   focus = 0;
   page = 0;
+  tabPage = 0;
   rememberTab(t);
   if (++tabChanges % FULL_REFRESH_EVERY == 0) fullRefreshNext = true;
   requestUpdate();
@@ -248,7 +281,14 @@ std::vector<const einkhome::TabScreen*> HubActivity::tabScreens() const {
 
 void HubActivity::loop() {
   // Background data (Hoy, Trabajo, Vida).
-  if (einkhome::take(data)) requestUpdate();
+  if (const int took = einkhome::take(data)) {
+    if (took & (einkhome::TOOK_TRABAJO | einkhome::TOOK_VIDA)) {
+      RenderLock lock(*this);
+      loadTabs((took & einkhome::TOOK_TRABAJO ? 1 : 0) | (took & einkhome::TOOK_VIDA ? 2 : 0));
+      tabPage = 0;
+    }
+    requestUpdate();
+  }
   if (pendingLaunch >= 0 && !einkhome::running()) {
     const int a = pendingLaunch;
     pendingLaunch = -1;
@@ -264,6 +304,23 @@ void HubActivity::loop() {
   if (halClock.localTime(now) && now.tm_min != lastMinute) {
     if (lastMinute >= 0) requestUpdate();
     lastMinute = now.tm_min;
+  }
+
+  if (benchAction != -1 && firstRenderDone) {
+    int a = benchAction;
+    benchAction = -1;
+    if (a == -2) {
+      RenderLock lock(*this);
+      a = -1;
+      for (size_t i = 0; i < itemRefs.size(); i++) {
+        if (itemRefs[i].kind == "ticket") {
+          a = A_ITEM + static_cast<int>(i);
+          break;
+        }
+      }
+    }
+    if (a >= 0) activate(a);
+    return;
   }
 
   if (mappedInput.wasHomeGesture()) {
@@ -390,6 +447,17 @@ void HubActivity::activate(const int action) {
       return;
     case A_PAGE_NEXT:
     case A_PAGE_PREV: {
+      const int which = tab == HubTab::Trabajo ? 0 : 1;
+      if (tabData[which].valid) {
+        RenderLock lock(*this);
+        const int n = static_cast<int>(tabPageStarts.size());
+        const int next = std::clamp(tabPage + (action == A_PAGE_NEXT ? 1 : -1), 0, std::max(n - 1, 0));
+        if (next != tabPage) {
+          tabPage = next;
+          requestUpdate();
+        }
+        return;
+      }
       const int n = static_cast<int>(tabScreens().size());
       if (n > 1) {
         page = (page + (action == A_PAGE_NEXT ? 1 : n - 1)) % n;
@@ -413,6 +481,30 @@ void HubActivity::activate(const int action) {
     }
     default:
       break;
+  }
+  if (action >= A_FILTER && action < A_ITEM) {
+    const auto& tenants = tabData[0].tenants;
+    const int i = action - A_FILTER;
+    tenantFilter = i == 0 || i > static_cast<int>(tenants.size()) ? "" : tenants[i - 1].id;
+    Preferences prefs;
+    if (prefs.begin("hub", false)) {
+      prefs.putString("tenant", tenantFilter.c_str());
+      prefs.end();
+    }
+    tabPage = 0;
+    requestUpdate();
+    return;
+  }
+  if (action >= A_ITEM) {
+    ItemRef ref;
+    {
+      RenderLock lock(*this);
+      const size_t i = action - A_ITEM;
+      if (i >= itemRefs.size()) return;
+      ref = itemRefs[i];
+    }
+    activityManager.pushActivity(std::make_unique<HubDetailActivity>(renderer, mappedInput, ref.kind, ref.id));
+    return;
   }
   if (action >= A_RECENT && action < A_RECENT + MAX_BOOKS) {
     const size_t i = action - A_RECENT;
@@ -474,7 +566,10 @@ void HubActivity::launch(const int action) {
 
 // --- covers -----------------------------------------------------------------------------------
 
-void HubActivity::prepareCovers() {
+// Generates at most one missing thumbnail per call; returns true when one was
+// tried (the caller repaints and calls again).
+bool HubActivity::prepareCovers() {
+  if (!books.empty() && bookProgress < 0) bookProgress = loadBookProgress(books[0].book.path);
   for (auto& bi : books) {
     if (bi.thumbPath.empty() || Storage.exists(bi.thumbPath.c_str())) continue;
     bool ok = false;
@@ -486,8 +581,9 @@ void HubActivity::prepareCovers() {
       ok = xtc && xtc->load() && xtc->generateThumbBmp(THUMB_H);
     }
     if (!ok) bi.thumbPath.clear();
+    return true;
   }
-  if (!books.empty()) bookProgress = loadBookProgress(books[0].book.path);
+  return false;
 }
 
 // --- drawing ----------------------------------------------------------------------------------
@@ -510,7 +606,7 @@ void HubActivity::drawProgress(const int x, const int y, const int w, const int 
 
 void HubActivity::drawCover(const BookInfo& b, const int x, const int y, const int w, const int h) const {
   bool drawn = false;
-  if (coversReady && !b.thumbPath.empty()) {
+  if (firstRenderDone && !b.thumbPath.empty()) {
     HalFile file;
     if (Storage.openFileForRead("HUB", b.thumbPath, file)) {
       Bitmap bmp(file);
@@ -520,7 +616,23 @@ void HubActivity::drawCover(const BookInfo& b, const int x, const int y, const i
       file.close();
     }
   }
-  if (!drawn) GUI.drawCoverPlaceholder(renderer, Rect{x, y, w, h});
+  if (!drawn) {
+    // No thumbnail (yet, or the book has no cover): the title on a plain card.
+    renderer.fillRect(x, y, w, h, false);
+    renderer.fillRect(x + 4, y + 4, 3, h - 8, true);  // spine
+    const int tx = x + 12;
+    const int tw = w - 18;
+    int ty = y + 10;
+    const int lh = renderer.getLineHeight(F_SMALL);
+    const int maxLines = std::max(1, (h - 20) / lh - (b.book.author.empty() ? 0 : 1));
+    for (const auto& l : renderer.wrappedText(F_SMALL, b.book.title.c_str(), tw, maxLines, EpdFontFamily::BOLD)) {
+      renderer.drawText(F_SMALL, tx, ty, l.c_str(), true, EpdFontFamily::BOLD);
+      ty += lh;
+    }
+    if (!b.book.author.empty() && ty + lh <= y + h - 6) {
+      renderer.drawText(F_SMALL, tx, y + h - 8 - lh, renderer.truncatedText(F_SMALL, b.book.author.c_str(), tw).c_str());
+    }
+  }
   renderer.drawRect(x, y, w, h);
 }
 
@@ -918,6 +1030,301 @@ void HubActivity::renderData(const int width, int y, const int bottom) {
   (void)dotsW;
 }
 
+// --- Trabajo / Vida as typed blocks -------------------------------------------------------------
+
+bool HubActivity::blockVisible(const std::string& tenantId) const {
+  return tab != HubTab::Trabajo || tenantFilter.empty() || tenantId.empty() || tenantId == tenantFilter;
+}
+
+void HubActivity::buildPieces(const einkhome::TabData& d) {
+  pieces.clear();
+  const int lhS = renderer.getLineHeight(F_SMALL);
+  const int lhB = renderer.getLineHeight(F_BODY);
+  const int lhBig = renderer.getLineHeight(F_BIG);
+  for (int si = 0; si < static_cast<int>(d.sections.size()); si++) {
+    const auto& sec = d.sections[si];
+    const auto sec16 = static_cast<int16_t>(si);
+    pieces.push_back({P_HEAD, sec16, nullptr, nullptr, nullptr, false, sectionHeaderH()});
+    const size_t before = pieces.size();
+    if (sec.error.empty()) {
+      for (size_t bi = 0; bi < sec.blocks.size(); bi++) {
+        const auto& b = sec.blocks[bi];
+        switch (b.type) {
+          case einkhome::BlockType::Event:
+            if (blockVisible(b.tenantId)) pieces.push_back({P_EVENT, sec16, &b, nullptr, nullptr, true, 10 + lhB + 2 + lhS + 10});
+            break;
+          case einkhome::BlockType::List: {
+            const einkhome::Row* last = nullptr;
+            for (const auto& r : b.rows)
+              if (blockVisible(r.tenantId)) last = &r;
+            for (const auto& r : b.rows) {
+              if (blockVisible(r.tenantId)) pieces.push_back({P_ROW, sec16, &b, nullptr, &r, &r == last, lhB + 18});
+            }
+            break;
+          }
+          case einkhome::BlockType::Metric: {
+            const einkhome::Block* pair = nullptr;
+            if (bi + 1 < sec.blocks.size() && sec.blocks[bi + 1].type == einkhome::BlockType::Metric) pair = &sec.blocks[++bi];
+            const bool sub = !b.sub.empty() || (pair && !pair->sub.empty());
+            pieces.push_back({P_METRIC, sec16, &b, pair, nullptr, true, 8 + lhS + 2 + lhBig + (sub ? 2 + lhS : 0) + 8});
+            break;
+          }
+          case einkhome::BlockType::Progress:
+            if (blockVisible(b.tenantId))
+              pieces.push_back({P_PROGRESS, sec16, &b, nullptr, nullptr, true, 8 + lhB + 6 + 8 + (b.sub.empty() ? 0 : 4 + lhS) + 8});
+            break;
+        }
+      }
+    }
+    if (pieces.size() == before) pieces.push_back({P_TEXT, sec16, nullptr, nullptr, nullptr, true, lhB + 18});
+  }
+}
+
+int HubActivity::sectionHeaderH() const { return 14 + renderer.getLineHeight(F_TITLE) + 8; }
+
+void HubActivity::drawSectionHeader(const einkhome::Section& s, const int x, const int y, const int w, const bool cont) {
+  // Count what is shown: rows and events after the tenant filter.
+  int count = 0;
+  bool counted = false;
+  for (const auto& b : s.blocks) {
+    if (b.type == einkhome::BlockType::Event) {
+      counted = true;
+      count += blockVisible(b.tenantId);
+    } else if (b.type == einkhome::BlockType::List && s.id != "categories" && s.id != "balances" && s.id != "recent") {
+      counted = true;
+      for (const auto& r : b.rows) count += blockVisible(r.tenantId);
+    }
+  }
+  const std::string right = cont ? "continúa" : counted && count > 0 ? std::to_string(count) : "";
+  const int rw = right.empty() ? 0 : renderer.getTextWidth(F_SMALL, right.c_str()) + 12;
+  const std::string title = renderer.truncatedText(F_TITLE, s.title.c_str(), w - 2 * CARD_PAD - rw, EpdFontFamily::BOLD);
+  renderer.drawText(F_TITLE, x + CARD_PAD, y + 14, title.c_str(), true, EpdFontFamily::BOLD);
+  if (rw) {
+    renderer.drawText(F_SMALL, x + w - CARD_PAD - rw + 12, y + 14 + (renderer.getLineHeight(F_TITLE) - renderer.getLineHeight(F_SMALL)) / 2,
+                      right.c_str());
+  }
+}
+
+void HubActivity::drawPiece(const einkhome::TabData& d, const Piece& p, const int x, const int y, const int w) {
+  const int lhS = renderer.getLineHeight(F_SMALL);
+  const int lhB = renderer.getLineHeight(F_BODY);
+  const int ix = x + CARD_PAD;
+  const int iw = w - 2 * CARD_PAD;
+  auto itemTarget = [&](const std::string& kind, const std::string& id, const int ty, const int th) {
+    if (kind.empty() || id.empty() || itemRefs.size() >= 400) return;
+    addTarget(x, ty, w, th, A_ITEM + static_cast<int>(itemRefs.size()));
+    itemRefs.push_back({kind, id});
+  };
+  switch (p.kind) {
+    case P_HEAD:
+      drawSectionHeader(d.sections[p.sec], x, y, w, false);
+      break;
+    case P_TEXT: {
+      const auto& sec = d.sections[p.sec];
+      const std::string t = sec.error.empty() ? sec.empty : "No se pudo actualizar: " + sec.error;
+      renderer.drawText(F_BODY, ix, y + 8, renderer.truncatedText(F_BODY, t.c_str(), iw).c_str());
+      break;
+    }
+    case P_EVENT: {
+      const auto& b = *p.b;
+      constexpr int TIME_W = 64;
+      const bool allDay = b.time.empty();
+      renderer.drawText(F_BODY, ix, y + 10, allDay ? "Todo" : b.time.c_str(), true, EpdFontFamily::BOLD);
+      const std::string under = allDay ? "el día" : b.end;
+      if (!under.empty()) renderer.drawText(F_SMALL, ix, y + 10 + lhB + 2, under.c_str());
+      const int tx = ix + TIME_W;
+      renderer.drawText(F_BODY, tx, y + 10, renderer.truncatedText(F_BODY, b.title.c_str(), iw - TIME_W, EpdFontFamily::BOLD).c_str(), true,
+                        EpdFontFamily::BOLD);
+      std::string meta = b.tenant;
+      if (!b.location.empty()) meta += (meta.empty() ? "" : " · ") + b.location;
+      if (!meta.empty()) renderer.drawText(F_SMALL, tx, y + 10 + lhB + 2, renderer.truncatedText(F_SMALL, meta.c_str(), iw - TIME_W).c_str());
+      if (!p.lastInBlock) renderer.fillRect(ix, y + p.h - 1, iw, 1, true);
+      itemTarget("event", b.id, y, p.h);
+      break;
+    }
+    case P_ROW: {
+      const auto& r = *p.r;
+      const int ty = y + 9;
+      // Value: right-aligned, never wrapped.
+      const int vw = renderer.getTextWidth(F_BODY, r.value.c_str(), EpdFontFamily::BOLD);
+      if (!r.value.empty()) renderer.drawText(F_BODY, ix + iw - vw, ty, r.value.c_str(), true, EpdFontFamily::BOLD);
+      int right = ix + iw - vw - (r.value.empty() ? 0 : 10);
+      int left = ix;
+      if (!r.badge.empty()) {
+        const int bw = renderer.getTextWidth(F_SMALL, r.badge.c_str()) + 12;
+        const int bh = lhS + 4;
+        const int by = ty + (lhB - bh) / 2;
+        // Tickets lead with their severity (S1 filled); other badges sit by the value.
+        const bool lead = r.kind == "ticket";
+        const int bx = lead ? ix : right - bw;
+        const bool solid = lead && r.badge == "S1";
+        if (solid) {
+          renderer.fillRoundedRect(bx, by, bw, bh, 4, Color::Black);
+        } else {
+          renderer.drawRoundedRect(bx, by, bw, bh, 1, 4, true);
+        }
+        renderer.drawText(F_SMALL, bx + 6, by + 2, r.badge.c_str(), !solid);
+        if (lead) {
+          left = ix + bw + 8;
+        } else {
+          right -= bw + 8;
+        }
+      }
+      renderer.drawText(F_BODY, left, ty, renderer.truncatedText(F_BODY, r.label.c_str(), std::max(right - left, 20)).c_str());
+      if (!p.lastInBlock) renderer.fillRect(ix, y + p.h - 1, iw, 1, true);
+      itemTarget(r.kind, r.id, y, p.h);
+      break;
+    }
+    case P_METRIC: {
+      const einkhome::Block* ms[2] = {p.b, p.b2};
+      const int cols = p.b2 ? 2 : 1;
+      const int colW = (iw - (cols - 1) * GAP) / cols;
+      for (int i = 0; i < cols; i++) {
+        const auto& m = *ms[i];
+        const int mx = ix + i * (colW + GAP);
+        int my = y + 8;
+        renderer.drawText(F_SMALL, mx, my, renderer.truncatedText(F_SMALL, m.label.c_str(), colW).c_str());
+        my += lhS + 2;
+        renderer.drawText(F_BIG, mx, my, renderer.truncatedText(F_BIG, m.value.c_str(), colW, EpdFontFamily::BOLD).c_str(), true,
+                          EpdFontFamily::BOLD);
+        my += renderer.getLineHeight(F_BIG) + 2;
+        if (!m.sub.empty()) renderer.drawText(F_SMALL, mx, my, renderer.truncatedText(F_SMALL, m.sub.c_str(), colW).c_str());
+      }
+      break;
+    }
+    case P_PROGRESS: {
+      const auto& b = *p.b;
+      int py = y + 8;
+      const std::string pct = std::to_string(b.pct) + "%";
+      const int pw = renderer.getTextWidth(F_BODY, pct.c_str(), EpdFontFamily::BOLD);
+      renderer.drawText(F_BODY, ix + iw - pw, py, pct.c_str(), true, EpdFontFamily::BOLD);
+      renderer.drawText(F_BODY, ix, py, renderer.truncatedText(F_BODY, b.label.c_str(), iw - pw - 12).c_str());
+      py += lhB + 6;
+      drawProgress(ix, py, iw, b.pct);
+      py += 8 + 4;
+      if (!b.sub.empty()) renderer.drawText(F_SMALL, ix, py, renderer.truncatedText(F_SMALL, b.sub.c_str(), iw).c_str());
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// Places pieces from `start` while they fit; draws them when asked. Returns
+// the index after the last placed piece.
+int HubActivity::layoutPage(const einkhome::TabData& d, const int start, const int top, const int bottom, const int width,
+                            const bool draw) {
+  const int cw = width - 2 * SIDE;
+  int y = top;
+  int sec = -1;
+  int cardTop = 0;
+  int i = start;
+  const int n = static_cast<int>(pieces.size());
+  auto closeCard = [&]() {
+    if (sec >= 0 && draw) drawCard(SIDE, cardTop, cw, y + CARD_END - cardTop, false);
+    if (sec >= 0) y += CARD_END + GAP;
+  };
+  for (; i < n; i++) {
+    const auto& p = pieces[i];
+    const bool newSec = p.sec != sec;
+    const int headH = newSec && p.kind != P_HEAD ? sectionHeaderH() : 0;
+    const int need = (newSec && sec >= 0 ? CARD_END + GAP : 0) + headH + p.h + CARD_END;
+    // A header never ends a page alone.
+    const int withNext = p.kind == P_HEAD && i + 1 < n ? pieces[i + 1].h : 0;
+    if (i > start && y + need + withNext > bottom) break;
+    if (newSec) {
+      closeCard();
+      sec = p.sec;
+      cardTop = y;
+      if (p.kind != P_HEAD) {
+        if (draw) drawSectionHeader(d.sections[sec], SIDE, y, cw, true);
+        y += headH;
+      }
+    }
+    if (draw) drawPiece(d, p, SIDE, y, cw);
+    y += p.h;
+  }
+  closeCard();
+  return i;
+}
+
+void HubActivity::renderTab(const int width, int y, const int bottom) {
+  const bool trabajo = tab == HubTab::Trabajo;
+  const auto& d = tabData[trabajo ? 0 : 1];
+  const int cw = width - 2 * SIDE;
+  const int lhS = renderer.getLineHeight(F_SMALL);
+  itemRefs.clear();
+
+  if (trabajo && d.tenants.size() > 1) {
+    bool known = tenantFilter.empty();
+    for (const auto& t : d.tenants) known |= t.id == tenantFilter;
+    if (!known) tenantFilter.clear();
+  }
+  buildPieces(d);
+
+  std::string right = einkhome::running() ? "actualizando…" : d.updatedAt.empty() ? "" : "act. " + d.updatedAt;
+  if (pendingLaunch >= 0) right = "un momento…";
+  y = drawTitle(y, trabajo ? "Trabajo" : "Vida", right);
+
+  // Tenant filter pills (Trabajo, more than one tenant).
+  if (trabajo && d.tenants.size() > 1) {
+    y += 2;
+    int px = SIDE;
+    const int ph = lhS + 14;
+    for (int i = 0; i <= static_cast<int>(d.tenants.size()); i++) {
+      const std::string label = i == 0 ? "Todos" : d.tenants[i - 1].shortName;
+      const bool on = i == 0 ? tenantFilter.empty() : d.tenants[i - 1].id == tenantFilter;
+      const int pw = renderer.getTextWidth(F_SMALL, label.c_str()) + 28;
+      if (px + pw > SIDE + cw) break;
+      if (on) {
+        renderer.fillRoundedRect(px, y, pw, ph, ph / 2, Color::Black);
+      } else {
+        renderer.drawRoundedRect(px, y, pw, ph, 1, ph / 2, true);
+      }
+      renderer.drawText(F_SMALL, px + 14, y + 7, label.c_str(), !on);
+      addTarget(px, y - 4, pw, ph + 8, A_FILTER + i, false);
+      px += pw + 8;
+    }
+    y += ph;
+  }
+  const int contentTop = y + 10;
+
+  // Pages, measured with the same layout the drawing uses.
+  const int footer = bottom - lhS;
+  const int pagesBottom = footer - 8;
+  tabPageStarts.clear();
+  for (int s = 0; s < static_cast<int>(pieces.size());) {
+    tabPageStarts.push_back(s);
+    const int next = layoutPage(d, s, contentTop, pagesBottom, width, false);
+    s = next > s ? next : s + 1;
+  }
+  if (tabPageStarts.empty()) tabPageStarts.push_back(0);
+  tabPage = std::clamp(tabPage, 0, static_cast<int>(tabPageStarts.size()) - 1);
+  const int nPages = static_cast<int>(tabPageStarts.size());
+
+  if (!d.notice.empty() && pieces.empty()) {
+    renderer.drawText(F_BODY, SIDE, contentTop, renderer.truncatedText(F_BODY, d.notice.c_str(), cw).c_str());
+  }
+  layoutPage(d, tabPageStarts[tabPage], contentTop, pagesBottom, width, true);
+
+  // Footer: page and how to move.
+  if (nPages > 1) {
+    const std::string pg = std::to_string(tabPage + 1) + "/" + std::to_string(nPages);
+    const int pw = renderer.getTextWidth(F_SMALL, pg.c_str());
+    renderer.drawText(F_SMALL, SIDE + cw - pw, footer, pg.c_str());
+    for (int i = 0; i < nPages && i < 12; i++) {
+      const int dx = SIDE + i * 14;
+      if (i == tabPage) {
+        renderer.fillRoundedRect(dx, footer + lhS / 2 - 4, 8, 8, 4, Color::Black);
+      } else {
+        renderer.drawRoundedRect(dx, footer + lhS / 2 - 4, 8, 8, 1, 4, true);
+      }
+    }
+  } else if (!d.notice.empty() && !pieces.empty()) {
+    renderer.drawText(F_SMALL, SIDE, footer, renderer.truncatedText(F_SMALL, d.notice.c_str(), cw).c_str());
+  }
+}
+
 void HubActivity::renderMas(const int width, int y, const int bottom) {
   y = drawTitle(y, "Más", pendingLaunch >= 0 ? "un momento…" : "");
   y += 4;
@@ -942,7 +1349,11 @@ void HubActivity::render(RenderLock&&) {
       break;
     case HubTab::Trabajo:
     case HubTab::Vida:
-      renderData(width, top, bottom);
+      if (tabData[tab == HubTab::Trabajo ? 0 : 1].valid) {
+        renderTab(width, top, bottom);
+      } else {
+        renderData(width, top, bottom);  // older server: plain-text screens
+      }
       break;
     case HubTab::Mas:
     default:
@@ -960,9 +1371,12 @@ void HubActivity::render(RenderLock&&) {
     firstRenderDone = true;
     requestUpdate();  // next pass: covers and progress
   } else if (!coversReady) {
-    prepareCovers();
-    coversReady = true;
-    if (!books.empty()) requestUpdate();
+    // One cover per pass so a slow EPUB never holds the screen; repaint after each.
+    const bool tried = prepareCovers();
+    coversReady = !tried;
+    if (tried || bookProgress >= 0) {
+      if (tab == HubTab::Hoy || tab == HubTab::Leer) requestUpdate();
+    }
   }
 }
 
