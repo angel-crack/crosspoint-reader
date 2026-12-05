@@ -27,6 +27,7 @@
 #include "activities/network/EinkActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
 #include "components/UITheme.h"
+#include "components/themes/hub/HubTheme.h"
 #include "fontIds.h"
 #include "util/BookProgress.h"
 
@@ -47,8 +48,6 @@ constexpr int F_BODY = UI_10_FONT_ID;
 constexpr int F_SMALL = SMALL_FONT_ID;
 
 constexpr const char* TAB_LABELS[] = {"Hoy", "Leer", "Trabajo", "Vida", "Más"};
-constexpr const char* DAYS[] = {"dom", "lun", "mar", "mié", "jue", "vie", "sáb"};
-constexpr const char* MONTHS[] = {"ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"};
 
 // Actions (targets)
 enum : int {
@@ -135,6 +134,29 @@ bool HubActivity::resumeBookOnBoot() {
   const bool v = prefs.getBool("bootBook", false);
   prefs.end();
   return v;
+}
+
+void HubActivity::benchGoto(const char* name) {
+  static constexpr const char* TABS[] = {"hoy", "leer", "trabajo", "vida", "mas"};
+  for (int i = 0; i < static_cast<int>(HubTab::Count); i++) {
+    if (strcmp(name, TABS[i]) == 0) {
+      requestTab(static_cast<HubTab>(i));
+      activityManager.goHome();
+      return;
+    }
+  }
+  if (strcmp(name, "ajustes") == 0) activityManager.goToSettings();
+  else if (strcmp(name, "sistema") == 0) activityManager.goToSettings(SettingsSection::General);
+  else if (strcmp(name, "controles") == 0) activityManager.goToSettings(SettingsSection::Controls);
+  else if (strcmp(name, "wifi") == 0) activityManager.goToSettings(SettingsSection::Network);
+  else if (strcmp(name, "biblioteca") == 0) activityManager.goToLibrary();
+  else if (strcmp(name, "archivos") == 0) activityManager.goToFileBrowser();
+  else if (strcmp(name, "transferir") == 0) activityManager.goToFileTransfer();
+  else if (strcmp(name, "luz") == 0) {
+    extern GfxRenderer renderer;
+    extern MappedInputManager mappedInputManager;
+    activityManager.pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInputManager));
+  }
 }
 
 // --- lifecycle ------------------------------------------------------------------------------
@@ -527,46 +549,10 @@ void HubActivity::drawLine(const int fontId, int x, const int y, int width, cons
   renderer.drawText(fontId, x, y, renderer.truncatedText(fontId, text.c_str(), width).c_str());
 }
 
-int HubActivity::drawStatus(const int width) const {
-  const int y = 10;
-  char left[48] = "";
-  struct tm now {};
-  if (halClock.localTime(now) && now.tm_year > 100) {
-    char clock[12] = "";
-    halClock.formatTime(clock, sizeof(clock), SETTINGS.clockFormat == 1);
-    snprintf(left, sizeof(left), "%s %d %s · %s", DAYS[now.tm_wday % 7], now.tm_mday, MONTHS[now.tm_mon % 12], clock);
-  }
-  renderer.drawText(F_SMALL, SIDE, y, left);
+int HubActivity::drawStatus(const int width) const { return hubstyle::drawStatusLine(renderer, 10, width); }
 
-  // Right: Wi-Fi, battery.
-  const int pct = powerManager.getBatteryPercentage();
-  const std::string battery = std::to_string(pct) + "%";
-  int x = width - SIDE - renderer.getTextWidth(F_SMALL, battery.c_str());
-  renderer.drawText(F_SMALL, x, y, battery.c_str());
-  // Battery outline
-  constexpr int BW = 22, BH = 11;
-  const int bx = x - BW - 8;
-  const int by = y + std::max(0, (renderer.getLineHeight(F_SMALL) - BH) / 2);
-  renderer.drawRect(bx, by, BW, BH);
-  renderer.fillRect(bx + BW, by + 3, 2, BH - 6);
-  renderer.fillRect(bx + 2, by + 2, std::clamp(pct, 0, 100) * (BW - 4) / 100, BH - 4);
-  x = bx;
-  const char* wifi = einkhome::running() ? "sincronizando" : WiFi.status() == WL_CONNECTED ? "Wi-Fi" : "";
-  if (wifi[0]) {
-    x -= renderer.getTextWidth(F_SMALL, wifi) + 12;
-    renderer.drawText(F_SMALL, x, y, wifi);
-  }
-  return y + renderer.getLineHeight(F_SMALL) + 10;
-}
-
-int HubActivity::drawTitle(int y, const char* title, const std::string& right) const {
-  renderer.drawText(F_BIG, SIDE, y, title, true, EpdFontFamily::BOLD);
-  if (!right.empty()) {
-    const int w = renderer.getTextWidth(F_SMALL, right.c_str());
-    const int ry = y + renderer.getLineHeight(F_BIG) - renderer.getLineHeight(F_SMALL) - 4;
-    renderer.drawText(F_SMALL, renderer.getScreenWidth() - SIDE - w, ry, right.c_str());
-  }
-  return y + renderer.getLineHeight(F_BIG) + 4;
+int HubActivity::drawTitle(const int y, const char* title, const std::string& right) const {
+  return hubstyle::drawTitle(renderer, SIDE, y, renderer.getScreenWidth() - 2 * SIDE, title, right.c_str());
 }
 
 // Small line icons, drawn so the active tab can show them white on black.

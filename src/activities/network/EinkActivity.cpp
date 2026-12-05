@@ -339,13 +339,8 @@ void EinkActivity::renderScreen(const int width, const int height) const {
   const int side = metrics.contentSidePadding;
   const Screen& sc = screens[page];
 
-  int y = metrics.topPadding + 12;
-  const std::string title = renderer.truncatedText(NOTOSANS_16_FONT_ID, sc.title.c_str(), width - side * 2,
-                                                   EpdFontFamily::BOLD);
-  renderer.drawText(NOTOSANS_16_FONT_ID, side, y, title.c_str(), true, EpdFontFamily::BOLD);
-  y += renderer.getLineHeight(NOTOSANS_16_FONT_ID) + 6;
-  renderer.fillRect(side, y, width - side * 2, 2, true);
-  y += 14;
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.headerHeight}, sc.title.c_str());
+  int y = metrics.topPadding + metrics.headerHeight + 12;
 
   const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID) + 4;
   const int footerTop = height - metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID) - 10;
@@ -368,6 +363,10 @@ void EinkActivity::render(RenderLock&&) {
   const int width = renderer.getScreenWidth();
   const int height = renderer.getScreenHeight();
   renderer.clearScreen();
+  if (state != State::SHOWING) {
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.headerHeight}, "Pantallas eink");
+  }
 
   switch (state) {
     case State::SHOWING:

@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "MappedInputManager.h"
+#include "components/themes/hub/HubTheme.h"
 #include "RecentBooksStore.h"
 #include "components/CoverGridHomeUi.h"
 #include "components/themes/BaseTheme.h"
@@ -37,6 +38,14 @@ bool UITheme::hasCoverGridHome() { return SETTINGS.uiTheme == CrossPointSettings
 void UITheme::drawCoverGridHome(CoverGridHomeUi& home) { home.renderUi(); }
 
 void UITheme::setTheme(CrossPointSettings::UI_THEME type) {
+#if NEGX_HUB_UI
+  // The hub build has one look; the theme setting does not apply.
+  (void)type;
+  currentTheme = std::make_unique<HubTheme>();
+  currentMetrics = &HubMetrics::values;
+  metricsValid = false;
+  return;
+#endif
   if (type == CrossPointSettings::COVER_GRID && !supportsCoverGrid()) type = CrossPointSettings::LYRA;
 
   switch (type) {

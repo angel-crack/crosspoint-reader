@@ -37,6 +37,9 @@ class HubActivity final : public Activity {
   static void requestTab(HubTab t);
   // Setting "Al encender": true = resume the last book on wake, false = Hoy.
   static bool resumeBookOnBoot();
+  // Serial CMD:GOTO <name> (bench screenshots): hoy, leer, trabajo, vida, mas,
+  // ajustes, sistema, controles, wifi, biblioteca, archivos, luz, transferir.
+  static void benchGoto(const char* name);
 
  private:
   struct Target {

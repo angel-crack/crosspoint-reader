@@ -6,6 +6,7 @@
 #include <FontDecompressor.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
+#include <Preferences.h>
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
@@ -679,6 +680,23 @@ void setup() {
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();
   RECENT_BOOKS.loadFromFile();
+#if NEGX_HUB_UI
+  // The hub is in Spanish: on its first boot, an English UI (the default)
+  // switches to Spanish so settings screens match. Changeable afterwards.
+  {
+    Preferences hubPrefs;
+    if (hubPrefs.begin("hub", false)) {
+      if (!hubPrefs.getBool("langInit", false)) {
+        if (SETTINGS.language == static_cast<uint8_t>(Language::EN)) {
+          SETTINGS.language = static_cast<uint8_t>(Language::ES);
+          SETTINGS.saveToFile();
+        }
+        hubPrefs.putBool("langInit", true);
+      }
+      hubPrefs.end();
+    }
+  }
+#endif
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
@@ -950,6 +968,10 @@ void loop() {
         logSerial.printf("ESLPLOG_END\n");
       } else if (cmd == "ESLPTEST") {
         einksleep::refreshNow(renderer);
+#if NEGX_HUB_UI
+      } else if (cmd.startsWith("GOTO ")) {
+        HubActivity::benchGoto(cmd.substring(5).c_str());  // bench screenshots of each screen
+#endif
       } else if (cmd == "SLEEP") {
         enterDeepSleep();  // same path as the power button (bench testing)
       }

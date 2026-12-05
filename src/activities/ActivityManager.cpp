@@ -30,6 +30,7 @@
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
+#include "settings/SettingsActivity.h"
 #include "settings/SettingsListActivity.h"
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
@@ -298,6 +299,17 @@ void ActivityManager::goToUsbDrive() {
 }
 
 void ActivityManager::goToSettings(const SettingsSection openSection) {
+#if NEGX_HUB_UI
+  // The hub opens a section straight away (no hop through the section list);
+  // Back from it returns to the hub's Más tab.
+  if (openSection != SettingsSection::End) {
+    auto activity = makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, openSection);
+    if (activity) {
+      replaceActivity(std::move(activity));
+      return;
+    }
+  }
+#endif
   replaceActivity(std::make_unique<SettingsListActivity>(renderer, mappedInput, openSection));
 }
 

@@ -982,6 +982,22 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
                                                fui::Rect{frameRect.x, static_cast<int16_t>(metrics.topPadding),
                                                          frameRect.width, static_cast<int16_t>(metrics.headerHeight)},
                                                header);
+#if NEGX_HUB_UI
+  // Hub look: the theme's header (its back chevron is Button::Back); this band
+  // keeps only the search/rebuild buttons.
+  GUI.drawHeader(renderer, Rect{frameRect.x, metrics.topPadding, frameRect.width, metrics.headerHeight},
+                 headerTitle());
+  header.title = nullptr;
+  header.leadingIcon = {};
+  header.leadingAction = fui::NO_ACTION;
+  header.rightLabel = nullptr;
+  header.styles = {};
+  header.styles.explicitlySet = true;  // transparent: keep the theme header under the buttons
+  header.borderEdges = 0;
+  header.status = {};
+  if (header.trailingAction != fui::NO_ACTION) fui::header(screen.frame(), band, header);
+  return;
+#endif
   fui::header(screen.frame(), band, header);
 }
 

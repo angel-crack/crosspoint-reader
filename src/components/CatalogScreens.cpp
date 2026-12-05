@@ -18,6 +18,35 @@ void catalogScreenHeader(UiAppHost::UiScreen& screen, const GfxRenderer& rendere
                          const fui::BitmapRef& trailingIcon, const fui::ActionId trailingAction) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto& theme = screen.theme();
+#if NEGX_HUB_UI
+  {
+    // Hub look: the theme's header (status line, big title, back chevron);
+    // the FreeInkUI header only adds the trailing action button, if any.
+    const auto frame = screen.frame().screen();
+    GUI.drawHeader(renderer, Rect{frame.x, metrics.topPadding, frame.width, metrics.headerHeight}, title);
+    if (trailingIcon && trailingAction != fui::NO_ACTION) {
+      fui::HeaderProps actions;
+      GUI.applyHeaderStatus(renderer, actions);  // button size and vertical offset for the band
+      actions.status = {};
+      const fui::Rect band = BaseTheme::headerBand(
+          renderer, fui::Rect{frame.x, static_cast<int16_t>(metrics.topPadding), frame.width,
+                              static_cast<int16_t>(metrics.headerHeight)},
+          actions);
+      actions.status = {};
+      actions.borderEdges = 0;
+      actions.styles.explicitlySet = true;  // transparent: keep the theme header under the button
+      actions.trailingIcon = trailingIcon;
+      actions.trailingAction = trailingAction;
+      actions.trailingStyles = fui::plainStyles(fui::Paint::solid(fui::Color::Black));
+      actions.minTouchSize = theme.minTouchSize;
+      fui::header(screen.frame(), band, actions);
+    }
+    screen.setContentMarginFromScreen(
+        fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing), 0,
+                    static_cast<int16_t>(metrics.buttonHintsHeight), 0});
+    return;
+  }
+#endif
   fui::HeaderProps header;
   header.title = title;
   header.borderEdges = fui::EdgeBottom;
