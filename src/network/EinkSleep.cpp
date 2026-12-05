@@ -19,6 +19,7 @@
 #include <string>
 
 #include "WifiCredentialStore.h"
+#include "network/EinkHome.h"
 #include "network/EinkRootCerts.h"
 
 namespace einksleep {
@@ -119,10 +120,12 @@ bool tryJoin(const WifiCredential& cred, bool fast, unsigned long timeoutMs) {
   return true;
 }
 
+}  // namespace
+
 // Like WifiSelectionActivity's auto-connect: the last network that worked
 // first (straight to its channel/BSSID), else the strongest saved network in
 // a scan. The "last connected" one may simply be out of range.
-bool joinWifi() {
+bool joinSavedWifi(const bool loadStore) {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   // Modem power-save sleeps between beacons, adding ~100-300 ms to every TLS
@@ -136,7 +139,7 @@ bool joinWifi() {
              mac[3], mac[4], mac[5]);
     WiFi.setHostname(hostname);
   }
-  WIFI_STORE.loadFromFile();
+  if (loadStore) WIFI_STORE.loadFromFile();
 
   if (apChannel != 0 && apSsid[0]) {
     const auto cred = WIFI_STORE.findCredential(apSsid);
@@ -165,6 +168,9 @@ bool joinWifi() {
   LOG_ERR("ESLP", "No saved WiFi joined (%d tried)", tries);
   return false;
 }
+
+namespace {
+bool joinWifi() { return joinSavedWifi(true); }
 
 bool saveImage(const std::string& data) {
   Storage.ensureDirectoryExists("/.crosspoint");
@@ -320,6 +326,7 @@ bool refresh(GfxRenderer& renderer, void (*beginDisplay)()) {
       }
     }
     http.end();
+    einkhome::refreshOnTimerWake(p.token);
   }
   if (failed) {
     const uint32_t base = backoffSecs ? backoffSecs : p.secs;

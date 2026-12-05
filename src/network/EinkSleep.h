@@ -38,6 +38,10 @@ bool isTimerWake();
 // panel up (only called when there is something new to draw).
 [[noreturn]] void runTimerWake(GfxRenderer& renderer, void (*beginDisplay)());
 
+// Joins the last network that worked, else the strongest saved one. Call with
+// loadStore=false from a worker task after WIFI_STORE was loaded on the main task.
+bool joinSavedWifi(bool loadStore = true);
+
 // Bench test: the same refresh, awake, without sleeping (CMD:ESLPTEST).
 void refreshNow(GfxRenderer& renderer);
 

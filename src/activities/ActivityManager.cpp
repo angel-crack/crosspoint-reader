@@ -22,6 +22,7 @@
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
+#include "home/HubActivity.h"
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
@@ -121,6 +122,9 @@ void ActivityManager::loop() {
       if (currentActivity->handleHomeGesture()) {
         return;
       }
+#if NEGX_HUB_UI
+      HubActivity::requestTab(HubTab::Hoy);  // the Home key always lands on Hoy
+#endif
       goHome();
       return;
     }
@@ -359,6 +363,11 @@ void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::
 }
 
 void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefresh) {
+#if NEGX_HUB_UI
+  replaceActivity(std::make_unique<HubActivity>(renderer, mappedInput, HubActivity::tabForHome(initialMenuItem),
+                                                cleanInitialRefresh));
+  return;
+#endif
   if (initialMenuItem == HomeMenuItem::NONE && currentActivity) {
     const auto& activityName = currentActivity->name;
     if (activityName == "FileBrowser") {

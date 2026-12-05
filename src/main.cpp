@@ -50,6 +50,9 @@
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
+#if NEGX_HUB_UI
+#include "activities/home/HubActivity.h"
+#endif
 #include "util/SlideSwitch.h"
 #include "util/Timezones.h"
 
@@ -827,6 +830,9 @@ void setup() {
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
+#if NEGX_HUB_UI
+             !HubActivity::resumeBookOnBoot() ||  // "Al encender: Hoy" (default)
+#endif
              mappedInputManager.isPressed(MappedInputManager::Button::Back) || APP_STATE.readerActivityLoadCount > 0) {
     // Boot to home screen if no book is open, last sleep was not from reader, back button is held, or reader activity
     // crashed (indicated by readerActivityLoadCount > 0)
