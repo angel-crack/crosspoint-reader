@@ -163,6 +163,7 @@ bool tryJoin(const WifiCredential& cred, bool fast, unsigned long timeoutMs) {
 // first (straight to its channel/BSSID), else the strongest saved network in
 // a scan. The "last connected" one may simply be out of range.
 bool benchNoWifi = false;
+bool benchNoBt = false;
 
 bool joinSavedWifi(const bool loadStore) {
   if (benchNoWifi) {

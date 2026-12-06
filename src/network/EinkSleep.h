@@ -45,6 +45,7 @@ bool joinSavedWifi(bool loadStore = true);
 
 // Bench only (serial): pretend no saved network is in range until reboot.
 extern bool benchNoWifi;
+extern bool benchNoBt;
 
 // The phone's sleep payload over Bluetooth (hub UI): {"on","refresh","etag","z"},
 // z = base64 of the zlib-compressed picture, absent when unchanged. Saves it

@@ -111,6 +111,7 @@ std::string loadEtag() {
 
 // Bluetooth first: fills the jobs as if they had been fetched. False when no phone finished.
 bool workerBluetooth() {
+  if (einksleep::benchNoBt) return false;
   if (jobIsItem) return false;
   const Job* post = !jobs.empty() && jobs.front().path == SESSIONS_PATH ? &jobs.front() : nullptr;
   blesync::Result r = blesync::exchange(jobToken, post ? post->post : "", post ? jobSessions : 0, loadEtag(), BLE_WINDOW_MS);
@@ -145,7 +146,11 @@ void worker(void*) {
     } else if (einksleep::joinSavedWifi(false)) {
       constexpr time_t YEAR_2025 = 1735689600;
       if (time(nullptr) > YEAR_2025 || trustedtime::syncNow(8000)) {
-        for (auto& j : jobs) j.code = get(jobToken, j.path, j.body, j.post.empty() ? nullptr : &j.post);
+        for (auto& j : jobs) {
+          j.code = get(jobToken, j.path, j.body, j.post.empty() ? nullptr : &j.post);
+          // Right after the BT window the first connection sometimes stalls; one retry.
+          if (j.code < 0) j.code = get(jobToken, j.path, j.body, j.post.empty() ? nullptr : &j.post);
+        }
         jobCode = jobs.empty() ? 0 : jobs.front().code;
         for (const auto& j : jobs) {
           if (j.path == "home" && j.code == 200) jobVia = SyncVia::Wifi;

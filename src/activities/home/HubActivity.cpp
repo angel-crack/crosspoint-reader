@@ -156,6 +156,10 @@ void HubActivity::benchGoto(const char* name) {
       return;
     }
   }
+  if (strcmp(name, "nobt") == 0 || strcmp(name, "bt") == 0) {  // WiFi-only comparison, until reboot
+    einksleep::benchNoBt = name[0] == 'n';
+    return;
+  }
   if (strcmp(name, "nowifi") == 0 || strcmp(name, "wifi") == 0) {  // Unsync test, until reboot
     einksleep::benchNoWifi = name[0] == 'n';
     return;
