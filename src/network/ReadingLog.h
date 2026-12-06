@@ -36,6 +36,10 @@ void record(const Session& s);
 // and how many it holds (0 = nothing queued). After a 2xx, dropUploaded(count).
 std::string batch(size_t& count, size_t max = 40);
 void dropUploaded(size_t count);
+// Whether an upload answered with `code` is finished with: accepted (2xx), or refused
+// for good (400, 413, 422: retrying the same batch can never work, and a stuck
+// queue would bring the radio up every few minutes).
+inline bool uploadDone(const int code) { return (code >= 200 && code < 300) || code == 400 || code == 413 || code == 422; }
 bool pending();  // anything queued
 
 struct Day {

@@ -17,6 +17,15 @@ constexpr const char* TMP = "/.crosspoint/reading.tmp";
 constexpr size_t QUEUE_CAP = 96 * 1024;  // ~400 sessions; the oldest go first
 constexpr uint32_t MIN_SECONDS = 60;
 constexpr size_t MAX_DAYS = 14;
+constexpr int64_t MIN_EPOCH = 1600000000;  // the server refuses earlier times (clock not set)
+
+// At most `max` bytes, never ending inside a UTF-8 sequence (the server refuses invalid UTF-8).
+std::string utf8Prefix(const std::string& s, const size_t max) {
+  if (s.size() <= max) return s;
+  size_t n = max;
+  while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) n--;
+  return s.substr(0, n);
+}
 
 bool writeAll(const char* path, const std::string& body) {
   Storage.ensureDirectoryExists("/.crosspoint");
@@ -68,7 +77,7 @@ void addToDay(const Session& s) {
 }  // namespace
 
 void record(const Session& s) {
-  if (s.activeSeconds < MIN_SECONDS || s.start <= 0 || s.end < s.start) {
+  if (s.activeSeconds < MIN_SECONDS || s.start < MIN_EPOCH || s.end < s.start) {
     LOG_DBG("READ", "Session of %lus not kept", static_cast<unsigned long>(s.activeSeconds));
     return;
   }
@@ -77,8 +86,8 @@ void record(const Session& s) {
   JsonDocument doc;
   doc["id"] = id;
   doc["doc"] = s.document;
-  doc["title"] = s.title.substr(0, 120);
-  doc["author"] = s.author.substr(0, 80);
+  doc["title"] = utf8Prefix(s.title, 120);
+  doc["author"] = utf8Prefix(s.author, 80);
   doc["start"] = s.start;
   doc["end"] = s.end;
   doc["secs"] = s.activeSeconds;
@@ -106,19 +115,33 @@ std::string batch(size_t& count, const size_t max) {
   const std::string queue = readAll(QUEUE, QUEUE_CAP + 4096);
   if (queue.empty()) return "";
   std::string body = "{\"sessions\":[";
+  size_t sent = 0;
   size_t pos = 0;
-  while (pos < queue.size() && count < max) {
+  JsonDocument check;
+  // `count` is every line taken (dropUploaded removes them all); a line that is not
+  // a JSON object (a torn SD write) is left out, so it can't block the queue.
+  while (pos < queue.size() && sent < max) {
     const size_t nl = queue.find('\n', pos);
     const size_t end = nl == std::string::npos ? queue.size() : nl;
     if (end > pos) {
-      if (count) body += ',';
-      body.append(queue, pos, end - pos);
       count++;
+      if (!deserializeJson(check, queue.c_str() + pos, end - pos) && check.is<JsonObject>()) {
+        if (sent) body += ',';
+        body.append(queue, pos, end - pos);
+        sent++;
+      } else {
+        LOG_ERR("READ", "Skipping a damaged queued session");
+      }
     }
     pos = end + 1;
   }
   body += "]}";
-  return count ? body : "";
+  if (count && !sent) {
+    // Only damaged lines: drop them and look again.
+    dropUploaded(count);
+    return batch(count, max);
+  }
+  return sent ? body : "";
 }
 
 void dropUploaded(const size_t count) {

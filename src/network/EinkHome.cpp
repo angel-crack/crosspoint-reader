@@ -299,7 +299,7 @@ int take(Data& out) {
   int changed = 0;
   for (auto& j : done) {
     if (j.path == SESSIONS_PATH) {
-      if (j.code >= 200 && j.code < 300) readinglog::dropUploaded(jobSessions);
+      if (readinglog::uploadDone(j.code)) readinglog::dropUploaded(jobSessions);
       jobSessions = 0;
       continue;
     }
@@ -348,7 +348,7 @@ void refreshOnTimerWake(const std::string& token) {
   std::string body;
   size_t count = 0;
   const std::string sessions = readinglog::batch(count);
-  if (count && get(token, SESSIONS_PATH, body, &sessions) / 100 == 2) readinglog::dropUploaded(count);
+  if (count && readinglog::uploadDone(get(token, SESSIONS_PATH, body, &sessions))) readinglog::dropUploaded(count);
   body.clear();
   if (get(token, "home", body) == 200) {
     Data check;
