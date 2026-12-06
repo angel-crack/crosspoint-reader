@@ -1,3 +1,4 @@
+#include <HalClock.h>
 #include "EinkHome.h"
 
 #include <ArduinoJson.h>
@@ -17,6 +18,7 @@
 #include <memory>
 
 #include "WifiCredentialStore.h"
+#include "network/BleSync.h"
 #include "network/ReadingLog.h"
 #include "network/EinkRootCerts.h"
 #include "network/EinkSleep.h"
@@ -35,6 +37,7 @@ constexpr int64_t TIMER_WAKE_SECS = 10 * 60;  // sleep-screen wakes refresh it a
 constexpr int HTTP_TIMEOUT_MS = 12000;
 constexpr size_t MAX_SCREENS = 16;
 constexpr size_t MAX_LINES = 40;
+constexpr uint32_t BLE_WINDOW_MS = 6000;  // advertise this long for the phone before WiFi
 
 RTC_DATA_ATTR int64_t timerWakeFetchedAt = 0;
 
@@ -54,6 +57,8 @@ std::string jobToken;
 std::vector<Job> jobs;
 bool jobIsItem = false;
 int jobCode = 0;  // the WiFi / clock step, else the first request's code
+SyncVia jobVia = SyncVia::None;
+std::string jobSleep;  // the phone's sleep-picture payload, saved by take()
 unsigned long lastStartMs = 0;
 bool startedOnce = false;
 
@@ -89,24 +94,73 @@ int get(const std::string& token, const std::string& path, std::string& out, con
   return code;
 }
 
+const char* bleName(const std::string& path) {
+  if (path == "home") return "home";
+  if (path == TAB_PATHS[0]) return "trabajo";
+  if (path == TAB_PATHS[1]) return "vida";
+  return "";
+}
+
+std::string loadEtag() {
+  Preferences prefs;
+  if (!prefs.begin("eink", true)) return "";
+  std::string t = prefs.getString("etag", "").c_str();
+  prefs.end();
+  return t;
+}
+
+// Bluetooth first: fills the jobs as if they had been fetched. False when no phone finished.
+bool workerBluetooth() {
+  if (jobIsItem) return false;
+  const Job* post = !jobs.empty() && jobs.front().path == SESSIONS_PATH ? &jobs.front() : nullptr;
+  blesync::Result r = blesync::exchange(jobToken, post ? post->post : "", post ? jobSessions : 0, loadEtag(), BLE_WINDOW_MS);
+  if (!r.synced) return false;
+  for (auto& j : jobs) {
+    if (j.path == SESSIONS_PATH) {
+      j.code = r.acked == jobSessions ? 200 : 0;
+      continue;
+    }
+    const auto it = r.got.find(bleName(j.path));
+    if (it != r.got.end()) {
+      j.body = std::move(it->second);
+      j.code = 200;
+    }
+  }
+  const auto sl = r.got.find("sleep");
+  if (sl != r.got.end()) jobSleep = std::move(sl->second);
+  blesync::adoptPhoneTime(r);
+  return true;
+}
+
 void worker(void*) {
   {
     HalPowerManager::Lock speed;
     const unsigned long t0 = millis();
-    if (einksleep::joinSavedWifi(false)) {
+    jobVia = SyncVia::None;
+    if (workerBluetooth()) {
+      jobVia = SyncVia::Bluetooth;
+      jobCode = 200;
+    } else if (WIFI_STORE.getCredentialCount() == 0) {
+      jobCode = -4;
+    } else if (einksleep::joinSavedWifi(false)) {
       constexpr time_t YEAR_2025 = 1735689600;
       if (time(nullptr) > YEAR_2025 || trustedtime::syncNow(8000)) {
         for (auto& j : jobs) j.code = get(jobToken, j.path, j.body, j.post.empty() ? nullptr : &j.post);
         jobCode = jobs.empty() ? 0 : jobs.front().code;
+        for (const auto& j : jobs) {
+          if (j.path == "home" && j.code == 200) jobVia = SyncVia::Wifi;
+        }
       } else {
         jobCode = -3;
       }
     } else {
       jobCode = -4;
     }
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-    LOG_INF("HOME", "Refresh done in %lu ms (code %d)", millis() - t0, jobCode);
+    if (WiFi.getMode() != WIFI_MODE_NULL) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+    LOG_INF("HOME", "Refresh done in %lu ms (code %d, via %d)", millis() - t0, jobCode, static_cast<int>(jobVia));
   }
   jobState.store(Done, std::memory_order_release);
   vTaskDelete(nullptr);
@@ -127,8 +181,10 @@ bool startJobs(std::vector<std::string> paths, const bool item, std::string post
   jobToken = loadToken();
   if (jobToken.empty()) return false;
   WIFI_STORE.loadFromFile();
-  if (WIFI_STORE.getCredentialCount() == 0) return false;
+  // Without a saved WiFi only the phone (Bluetooth) can sync, and items need WiFi.
+  if (WIFI_STORE.getCredentialCount() == 0 && item) return false;
   jobs.clear();
+  jobSleep.clear();
   for (auto& p : paths) jobs.push_back({std::move(p), "", 0, ""});
   if (!post.empty()) jobs.insert(jobs.begin(), Job{SESSIONS_PATH, "", 0, std::move(post)});
   jobIsItem = item;
@@ -296,6 +352,11 @@ int take(Data& out) {
   std::vector<Job> done = std::move(jobs);
   jobs.clear();
   jobState.store(Idle, std::memory_order_release);
+  noteSync(jobVia != SyncVia::None, jobVia);
+  if (!jobSleep.empty()) {
+    einksleep::applyPhoneSleep(jobSleep, nullptr);
+    jobSleep.clear();
+  }
   int changed = 0;
   for (auto& j : done) {
     if (j.path == SESSIONS_PATH) {
@@ -318,7 +379,7 @@ int take(Data& out) {
       if (j.path == TAB_PATHS[t] && saveFile(j.body, TAB_FILES[t])) changed |= t == 0 ? TOOK_TRABAJO : TOOK_VIDA;
     }
   }
-  return changed;
+  return changed | TOOK_ENDED;
 }
 
 bool loadTab(const int tab, std::string& body) {
@@ -358,6 +419,77 @@ void refreshOnTimerWake(const std::string& token) {
     body.clear();
     if (get(token, TAB_PATHS[t], body) == 200) saveFile(body, TAB_FILES[t]);
   }
+}
+
+SyncStatus syncStatus() {
+  SyncStatus out;
+  Preferences prefs;
+  if (!prefs.begin("hub", true)) return out;
+  out.synced = prefs.getBool("syncOk", false);
+  out.via = static_cast<SyncVia>(prefs.getUChar("syncVia", 0));
+  out.at = prefs.getLong64("syncAt", 0);
+  prefs.end();
+  return out;
+}
+
+// The RTC keeps better time than the system clock, which drifts between NTP syncs.
+static time_t wallNow() {
+  struct tm t {};
+  if (halClock.localTime(t)) return mktime(&t);
+  return time(nullptr);
+}
+
+void noteSync(const bool ok, const SyncVia via) {
+  Preferences prefs;
+  if (!prefs.begin("hub", false)) return;
+  if (prefs.getBool("syncOk", false) != ok) prefs.putBool("syncOk", ok);
+  if (ok) {
+    if (prefs.getUChar("syncVia", 0) != static_cast<uint8_t>(via)) prefs.putUChar("syncVia", static_cast<uint8_t>(via));
+    prefs.putLong64("syncAt", static_cast<int64_t>(wallNow()));
+  }
+  prefs.end();
+}
+
+std::string syncLabel(const bool withTime) {
+  const SyncStatus s = syncStatus();
+  char when[24] = "";
+  if (s.at > 0) {
+    static const char* MONTHS[] = {"ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"};
+    const time_t at = static_cast<time_t>(s.at);
+    const time_t now = wallNow();
+    struct tm a {}, n {};
+    localtime_r(&at, &a);
+    localtime_r(&now, &n);
+    if (a.tm_year == n.tm_year && a.tm_yday == n.tm_yday) {
+      snprintf(when, sizeof when, "%02d:%02d", a.tm_hour, a.tm_min);
+    } else {
+      snprintf(when, sizeof when, "%d %s %02d:%02d", a.tm_mday, MONTHS[a.tm_mon % 12], a.tm_hour, a.tm_min);
+    }
+  }
+  if (!s.synced) return s.at > 0 ? std::string("Unsync · desde ") + when : "Unsync";
+  std::string out = s.via == SyncVia::Bluetooth ? "Synced · BT" : "Synced · Wi-Fi";
+  if (withTime && when[0]) out += std::string(" ") + when;
+  return out;
+}
+
+bool syncOverBluetooth(const std::string& token, const std::string& etag, const uint32_t windowMs, std::string& sleep) {
+  size_t count = 0;
+  const std::string sessions = readinglog::batch(count);
+  blesync::Result r = blesync::exchange(token, sessions, count, etag, windowMs);
+  if (!r.synced) return false;
+  if (count && r.acked == count) readinglog::dropUploaded(count);
+  Data check;
+  const auto home = r.got.find("home");
+  if (parse(home->second, check) && saveCache(home->second)) timerWakeFetchedAt = time(nullptr);
+  for (int t = 0; t < 2; t++) {
+    const auto it = r.got.find(t == 0 ? "trabajo" : "vida");
+    if (it != r.got.end()) saveFile(it->second, TAB_FILES[t]);
+  }
+  const auto sl = r.got.find("sleep");
+  if (sl != r.got.end()) sleep = std::move(sl->second);
+  blesync::adoptPhoneTime(r);
+  noteSync(true, SyncVia::Bluetooth);
+  return true;
 }
 
 }  // namespace einkhome

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 class GfxRenderer;
 
@@ -41,6 +42,14 @@ bool isTimerWake();
 // Joins the last network that worked, else the strongest saved one. Call with
 // loadStore=false from a worker task after WIFI_STORE was loaded on the main task.
 bool joinSavedWifi(bool loadStore = true);
+
+// Bench only (serial): pretend no saved network is in range until reboot.
+extern bool benchNoWifi;
+
+// The phone's sleep payload over Bluetooth (hub UI): {"on","refresh","etag","z"},
+// z = base64 of the zlib-compressed picture, absent when unchanged. Saves it
+// like a WiFi fetch; `bits` (optional) gets the new picture when it changed.
+bool applyPhoneSleep(const std::string& json, std::string* bits);
 
 // Bench test: the same refresh, awake, without sleeping (CMD:ESLPTEST).
 void refreshNow(GfxRenderer& renderer);

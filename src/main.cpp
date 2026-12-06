@@ -549,7 +549,10 @@ static void beginPanel(bool seamless) {
 }
 
 // eink timer wake: panel only, over the retained frame (no fonts, no UI).
-static void beginPanelForEinkSleep() { beginPanel(true); }
+static void beginPanelForEinkSleep() {
+  beginPanel(true);
+  renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);  // the sleep picture's status footer
+}
 
 void setupDisplayAndFonts(bool seamless = false) {
   beginPanel(seamless);

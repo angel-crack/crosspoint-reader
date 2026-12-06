@@ -18,7 +18,12 @@
 #include <memory>
 #include <string>
 
+#include <ArduinoJson.h>
+#include <mbedtls/base64.h>
+
+#include <InflateStream.h>
 #include "WifiCredentialStore.h"
+#include "fontIds.h"
 #include "network/EinkHome.h"
 #include "network/EinkRootCerts.h"
 
@@ -45,6 +50,11 @@ RTC_DATA_ATTR uint8_t apChannel = 0;
 RTC_DATA_ATTR uint8_t apBssid[6] = {};
 RTC_DATA_ATTR char apSsid[33] = {};
 RTC_DATA_ATTR bool armedByUs = false;
+// The status footer last drawn on the panel; a change redraws it (hub UI).
+RTC_DATA_ATTR char drawnFooter[64] = {};
+#if NEGX_HUB_UI
+constexpr uint32_t BLE_WINDOW_MS = 5000;  // timer wake: wait this long for the phone before WiFi
+#endif
 
 struct Prefs {
   std::string token;
@@ -73,6 +83,27 @@ void putOn(bool on) {
   nvs.end();
 }
 
+void blit(GfxRenderer& renderer, const uint8_t* bits);
+
+#if NEGX_HUB_UI
+// The bottom band (the server draws "actualizado …" there) shows the sync
+// status instead: "Synced · BT · batería 80%" or "Unsync · desde 18:10 · …".
+std::string footerText() {
+  std::string t = einkhome::syncLabel(false);
+  t += "  ·  batería " + std::to_string(powerManager.getBatteryPercentage()) + "%";
+  return t;
+}
+
+void drawFooter(GfxRenderer& renderer) {
+  constexpr int BAND = 33;  // below the server's divider line
+  const std::string t = footerText();
+  renderer.fillRect(0, H - BAND, W, BAND, false);
+  const int tw = renderer.getTextWidth(UI_10_FONT_ID, t.c_str());
+  renderer.drawText(UI_10_FONT_ID, (W - tw) / 2, H - BAND + 6, t.c_str());
+  strncpy(drawnFooter, t.c_str(), sizeof drawnFooter - 1);
+}
+#endif
+
 void blit(GfxRenderer& renderer, const uint8_t* bits) {
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
   renderer.clearScreen();
@@ -86,6 +117,9 @@ void blit(GfxRenderer& renderer, const uint8_t* bits) {
       }
     }
   }
+#if NEGX_HUB_UI
+  drawFooter(renderer);
+#endif
 }
 
 RTC_DATA_ATTR int lastWifiReason = 0;
@@ -111,6 +145,9 @@ bool tryJoin(const WifiCredential& cred, bool fast, unsigned long timeoutMs) {
   while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs && lastWifiReason != 15) delay(50);
   if (WiFi.status() != WL_CONNECTED) {
     LOG_ERR("ESLP", "Join %s failed (%s, status %d)", cred.ssid.c_str(), fast ? "fast" : "full", WiFi.status());
+    // Stop the SDK's own reconnect attempts, which make the next scan fail (-2).
+    WiFi.disconnect(false);
+    delay(100);
     return false;
   }
   apChannel = WiFi.channel();
@@ -125,7 +162,13 @@ bool tryJoin(const WifiCredential& cred, bool fast, unsigned long timeoutMs) {
 // Like WifiSelectionActivity's auto-connect: the last network that worked
 // first (straight to its channel/BSSID), else the strongest saved network in
 // a scan. The "last connected" one may simply be out of range.
+bool benchNoWifi = false;
+
 bool joinSavedWifi(const bool loadStore) {
+  if (benchNoWifi) {
+    LOG_INF("ESLP", "WiFi disabled from the bench");
+    return false;
+  }
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   // Modem power-save sleeps between beacons, adding ~100-300 ms to every TLS
@@ -147,24 +190,27 @@ bool joinSavedWifi(const bool loadStore) {
     apChannel = 0;
   }
 
-  const int n = WiFi.scanNetworks(false, true);
-  LOG_INF("ESLP", "Scan: %d networks, %u saved", n, static_cast<unsigned>(WIFI_STORE.getCredentialCount()));
   const std::string last = WIFI_STORE.getLastConnectedSsid();
   int tries = 0;
-  // Pass 0: the last connected network if visible; pass 1: others by signal.
-  for (int pass = 0; pass < 2 && tries < 2; pass++) {
-    for (int i = 0; i < n && tries < 2; i++) {
-      const std::string ssid = WiFi.SSID(i).c_str();
-      if (ssid.empty() || (pass == 0) != (ssid == last)) continue;
-      const auto cred = WIFI_STORE.findCredential(ssid);
-      if (!cred) continue;
-      tries++;
-      WiFi.scanDelete();
-      if (tryJoin(*cred, false, 12000)) return true;
-      WiFi.scanNetworks(false, true);  // results were dropped; rescan for the next pass
+  // One scan can miss a nearby network; a second one costs ~3 s only when nothing matched.
+  for (int scan = 0; scan < 2 && tries == 0; scan++) {
+    const int n = WiFi.scanNetworks(false, true);
+    LOG_INF("ESLP", "Scan: %d networks, %u saved", n, static_cast<unsigned>(WIFI_STORE.getCredentialCount()));
+    // Pass 0: the last connected network if visible; pass 1: others by signal.
+    for (int pass = 0; pass < 2 && tries < 2; pass++) {
+      for (int i = 0; i < n && tries < 2; i++) {
+        const std::string ssid = WiFi.SSID(i).c_str();
+        if (ssid.empty() || (pass == 0) != (ssid == last)) continue;
+        const auto cred = WIFI_STORE.findCredential(ssid);
+        if (!cred) continue;
+        tries++;
+        WiFi.scanDelete();
+        if (tryJoin(*cred, false, 12000)) return true;
+        WiFi.scanNetworks(false, true);  // results were dropped; rescan for the next pass
+      }
     }
+    WiFi.scanDelete();
   }
-  WiFi.scanDelete();
   LOG_ERR("ESLP", "No saved WiFi joined (%d tried)", tries);
   return false;
 }
@@ -284,7 +330,24 @@ bool refresh(GfxRenderer& renderer, void (*beginDisplay)()) {
   bool failed = true;
   int code = 0;
   unsigned long wifiMs = 0;
-  if (joinWifi()) {
+  bool wifiTried = false;
+#if NEGX_HUB_UI
+  // The phone over Bluetooth first; WiFi only when it doesn't answer.
+  std::string phoneSleep;
+  if (einkhome::syncOverBluetooth(p.token, p.etag, BLE_WINDOW_MS, phoneSleep)) {
+    code = 1;  // "via phone" in the wake log
+    failed = false;
+    std::string bits;
+    if (!phoneSleep.empty() && applyPhoneSleep(phoneSleep, &bits) && bits.size() == IMAGE_BYTES) {
+      beginDisplay();
+      display.setInverted(false);
+      blit(renderer, reinterpret_cast<const uint8_t*>(bits.data()));
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+      drew = true;
+    }
+  } else
+#endif
+  if ((wifiTried = true) && joinWifi()) {
     wifiMs = millis() - t0;
     freeink::SecureHttpClient http;
     http.setCACert(EINK_ROOT_CAS);
@@ -328,6 +391,25 @@ bool refresh(GfxRenderer& renderer, void (*beginDisplay)()) {
     http.end();
     einkhome::refreshOnTimerWake(p.token);
   }
+#if NEGX_HUB_UI
+  if (wifiTried) einkhome::noteSync(!failed, einkhome::SyncVia::Wifi);
+  // The status footer changed (Synced → Unsync, BT ↔ Wi-Fi): redraw the cached picture with it.
+  if (!drew && p.on && strncmp(drawnFooter, footerText().c_str(), sizeof drawnFooter - 1) != 0 && Storage.exists(IMAGE_FILE)) {
+    HalFile f;
+    std::unique_ptr<uint8_t[]> bits(new (std::nothrow) uint8_t[IMAGE_BYTES]);
+    if (bits && Storage.openFileForRead("ESLP", IMAGE_FILE, f)) {
+      const bool ok = f.size() == IMAGE_BYTES && f.read(bits.get(), IMAGE_BYTES) == static_cast<int>(IMAGE_BYTES);
+      f.close();
+      if (ok) {
+        beginDisplay();
+        display.setInverted(false);
+        blit(renderer, bits.get());
+        renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+        drew = true;
+      }
+    }
+  }
+#endif
   if (failed) {
     const uint32_t base = backoffSecs ? backoffSecs : p.secs;
     backoffSecs = base * 2 > MAX_SECS ? MAX_SECS : base * 2;
@@ -342,6 +424,51 @@ bool refresh(GfxRenderer& renderer, void (*beginDisplay)()) {
   return drew;
 }
 }  // namespace
+
+bool applyPhoneSleep(const std::string& json, std::string* bits) {
+  JsonDocument doc;
+  if (deserializeJson(doc, json)) return false;
+  const bool on = doc["on"] | false;
+  const uint32_t refreshSecs = doc["refresh"] | 0;
+  if (!on) {
+    putOn(false);
+    return true;
+  }
+  const char* z = doc["z"] | "";
+  if (!z[0]) {  // unchanged
+    saveFromFeed(true, refreshSecs);
+    return true;
+  }
+  // base64 → zlib → 48 000 bytes of 1-bit picture.
+  size_t zlen = 0;
+  const size_t b64len = strlen(z);
+  std::unique_ptr<uint8_t[]> packed(new (std::nothrow) uint8_t[b64len * 3 / 4 + 4]);
+  if (!packed || mbedtls_base64_decode(packed.get(), b64len * 3 / 4 + 4, &zlen, reinterpret_cast<const uint8_t*>(z), b64len) != 0) {
+    LOG_ERR("ESLP", "Phone picture: bad base64");
+    return false;
+  }
+  std::string out(IMAGE_BYTES, '\0');
+  InflateStream inflate;
+  if (!inflate.init(false)) return false;
+  inflate.setSource(packed.get(), zlen);
+  inflate.setZlibWrapped();
+  if (!inflate.read(reinterpret_cast<uint8_t*>(&out[0]), IMAGE_BYTES)) {
+    LOG_ERR("ESLP", "Phone picture: inflate failed");
+    return false;
+  }
+  inflate.deinit();
+  if (saveImage(out)) {
+    Preferences nvs;
+    if (nvs.begin(NVS_NAMESPACE, false)) {
+      nvs.putString("etag", (doc["etag"] | ""));
+      nvs.end();
+    }
+  }
+  saveFromFeed(true, refreshSecs);
+  fetchedAt = time(nullptr);
+  if (bits) *bits = std::move(out);
+  return true;
+}
 
 void runTimerWake(GfxRenderer& renderer, void (*beginDisplay)()) { sleepAgain(refresh(renderer, beginDisplay)); }
 

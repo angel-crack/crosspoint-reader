@@ -31,6 +31,7 @@
 #include "components/UITheme.h"
 #include "components/themes/hub/HubTheme.h"
 #include "fontIds.h"
+#include "network/EinkSleep.h"
 #include "network/ReadingLog.h"
 #include "util/BookProgress.h"
 
@@ -154,6 +155,16 @@ void HubActivity::benchGoto(const char* name) {
       activityManager.goHome();
       return;
     }
+  }
+  if (strcmp(name, "nowifi") == 0 || strcmp(name, "wifi") == 0) {  // Unsync test, until reboot
+    einksleep::benchNoWifi = name[0] == 'n';
+    return;
+  }
+  if (strcmp(name, "sync") == 0) {  // a forced sync from Hoy (Bluetooth, then WiFi)
+    benchAction = A_REFRESH;
+    requestTab(HubTab::Hoy);
+    activityManager.goHome();
+    return;
   }
   if (strncmp(name, "filtro", 6) == 0 || strcmp(name, "ticket") == 0) {
     benchAction = name[0] == 't' ? -2 : A_FILTER + atoi(name + 6);
@@ -308,7 +319,7 @@ void HubActivity::loop() {
     lastMinute = now.tm_min;
   }
 
-  if (benchAction != -1 && firstRenderDone && renderedTabPage == tabPage) {
+  if (benchAction != -1 && firstRenderDone && (renderedTabPage == tabPage || benchAction == A_REFRESH)) {
     int a = benchAction;
     benchAction = -1;
     if (a == -2) {
@@ -761,7 +772,8 @@ void HubActivity::renderHoy(const int width, int y, const int bottom) {
     summary = std::to_string(pend) + (pend == 1 ? " pendiente" : " pendientes");
     if (data.criticalTickets > 0) summary += " · " + std::to_string(data.criticalTickets) + (data.criticalTickets == 1 ? " crítico" : " críticos");
   }
-  const std::string right = data.valid && !data.updatedAt.empty() ? "actualizado " + data.updatedAt : "";
+  // Sync status (phone over Bluetooth, else WiFi, else unsynced) in place of "actualizado".
+  const std::string right = einkhome::running() ? "sincronizando…" : einkhome::paired() ? einkhome::syncLabel() : "";
   y = drawTitle(y, "Hoy", right);
   renderer.drawText(F_BODY, SIDE, y, summary.c_str());
   y += renderer.getLineHeight(F_BODY) + GAP;
@@ -1043,7 +1055,7 @@ void HubActivity::renderData(const int width, int y, const int bottom) {
       renderer.drawRoundedRect(dx, footer + lhS / 2 - 4, 8, 8, 1, 4, true);
     }
   }
-  std::string foot = einkhome::running() ? "actualizando…" : data.updatedAt.empty() ? "" : "act. " + data.updatedAt;
+  std::string foot = einkhome::running() ? "sincronizando…" : einkhome::paired() ? einkhome::syncLabel() : "";
   if (pendingLaunch >= 0) foot = "un momento…";
   const int fw = renderer.getTextWidth(F_SMALL, foot.c_str());
   renderer.drawText(F_SMALL, SIDE + cw - fw, footer, foot.c_str());
@@ -1282,7 +1294,7 @@ void HubActivity::renderTab(const int width, int y, const int bottom) {
   }
   buildPieces(d);
 
-  std::string right = einkhome::running() ? "actualizando…" : d.updatedAt.empty() ? "" : "act. " + d.updatedAt;
+  std::string right = einkhome::running() ? "sincronizando…" : einkhome::paired() ? einkhome::syncLabel() : "";
   if (pendingLaunch >= 0) right = "un momento…";
   y = drawTitle(y, trabajo ? "Trabajo" : "Vida", right);
 

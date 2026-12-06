@@ -106,7 +106,8 @@ bool loadCache(Data& out);
 // try was over 5 minutes ago (force skips the age checks). take() runs once on
 // the main task when the refresh ends: it saves what came and returns TOOK_*
 // bits (Hoy parsed into out; tabs saved for loadTab).
-enum : int { TOOK_HOME = 1, TOOK_TRABAJO = 2, TOOK_VIDA = 4 };
+// TOOK_ENDED alone: nothing new, but the sync status changed (redraw it).
+enum : int { TOOK_HOME = 1, TOOK_TRABAJO = 2, TOOK_VIDA = 4, TOOK_ENDED = 8 };
 bool maybeStart(const Data& current, bool force = false);
 bool running();
 int take(Data& out);
@@ -121,5 +122,24 @@ int takeItem(std::string& body);
 
 // From the sleep screen's timer wake (WiFi already up, main task).
 void refreshOnTimerWake(const std::string& token);
+
+// Sync status: the last refresh went through the phone over Bluetooth, through
+// WiFi, or failed both (unsynced). Kept in NVS ("hub": syncOk, syncVia, syncAt).
+enum class SyncVia : uint8_t { None = 0, Bluetooth = 1, Wifi = 2 };
+struct SyncStatus {
+  bool synced = false;
+  SyncVia via = SyncVia::None;
+  int64_t at = 0;  // the last successful sync (epoch)
+};
+SyncStatus syncStatus();
+void noteSync(bool ok, SyncVia via);
+// "Synced · BT 19:42" / "Synced · Wi-Fi 19:42" / "Unsync · desde 18:10" ("Unsync" if never).
+// withTime=false drops the time of a successful sync (the sleep screen footer).
+std::string syncLabel(bool withTime = true);
+
+// Sleep screen timer wake: the phone over Bluetooth first (uploads the queued
+// sessions, saves Hoy and the tabs). True when it synced; `sleep` then holds the
+// phone's sleep-picture payload (see einksleep::applyPhoneSleep).
+bool syncOverBluetooth(const std::string& token, const std::string& etag, uint32_t windowMs, std::string& sleep);
 
 }  // namespace einkhome
