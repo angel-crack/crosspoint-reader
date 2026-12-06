@@ -580,15 +580,20 @@ bool HubActivity::prepareCovers() {
   if (!books.empty() && bookProgress < 0) bookProgress = loadBookProgress(books[0].book.path);
   for (auto& bi : books) {
     if (bi.thumbPath.empty() || Storage.exists(bi.thumbPath.c_str())) continue;
-    bool ok = false;
+    // The generator writes to the book's own cache path, which can differ from the
+    // recent-books coverBmpPath: use what it wrote, or give up on this cover, so a
+    // missing file is never retried on every repaint.
+    std::string made;
     if (FsHelpers::hasReflowableBookExtension(bi.book.path)) {
       auto epub = makeUniqueNoThrow<Epub>(bi.book.path, "/.crosspoint");
-      ok = epub && epub->generateThumbBmpFromSource(THUMB_H);
+      if (epub && epub->generateThumbBmpFromSource(THUMB_H)) made = epub->getThumbBmpPath(THUMB_H);
     } else if (FsHelpers::hasXtcExtension(bi.book.path)) {
       auto xtc = makeUniqueNoThrow<Xtc>(bi.book.path, "/.crosspoint");
-      ok = xtc && xtc->load() && xtc->generateThumbBmp(THUMB_H);
+      if (xtc && xtc->load() && xtc->generateThumbBmp(THUMB_H)) made = xtc->getThumbBmpPath(THUMB_H);
     }
-    if (!ok) bi.thumbPath.clear();
+    if (!Storage.exists(bi.thumbPath.c_str())) {
+      bi.thumbPath = !made.empty() && Storage.exists(made.c_str()) ? made : "";
+    }
     return true;
   }
   return false;
