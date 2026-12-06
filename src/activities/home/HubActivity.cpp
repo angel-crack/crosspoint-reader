@@ -31,6 +31,7 @@
 #include "components/UITheme.h"
 #include "components/themes/hub/HubTheme.h"
 #include "fontIds.h"
+#include "network/ReadingLog.h"
 #include "util/BookProgress.h"
 
 namespace {
@@ -193,6 +194,7 @@ void HubActivity::onEnter() {
   }
   einkhome::loadCache(data);
   loadTabs(3);
+  localReadMinutes = readinglog::today().minutes;
   {
     Preferences prefs;
     if (prefs.begin("hub", true)) {
@@ -306,7 +308,7 @@ void HubActivity::loop() {
     lastMinute = now.tm_min;
   }
 
-  if (benchAction != -1 && firstRenderDone) {
+  if (benchAction != -1 && firstRenderDone && renderedTabPage == tabPage) {
     int a = benchAction;
     benchAction = -1;
     if (a == -2) {
@@ -317,6 +319,12 @@ void HubActivity::loop() {
           a = A_ITEM + static_cast<int>(i);
           break;
         }
+      }
+      if (a < 0 && tabPage + 1 < static_cast<int>(tabPageStarts.size())) {
+        tabPage++;  // tickets further down: look on the next page
+        benchAction = -2;
+        requestUpdate();
+        return;
       }
     }
     if (a >= 0) activate(a);
@@ -815,7 +823,14 @@ void HubActivity::renderHoy(const int width, int y, const int bottom) {
       const int tx = SIDE + 12 + THUMB_W + 16;
       const int tw = cw - (tx - SIDE) - 16;
       int ty = y + 14;
-      renderer.drawText(F_SMALL, tx, ty, "LEYENDO");
+      // Today's reading (habit "Leer N min"): this reader's own count until the server's catches up.
+      std::string label = "LEYENDO";
+      const int mins = std::max(localReadMinutes, data.readingMinutes);
+      if (mins > 0 || data.readingMinutes >= 0) {
+        label += " · HOY " + std::to_string(mins) + "/" + std::to_string(data.readingGoal) + " MIN";
+        if (data.readingStreak > 1) label += " · RACHA " + std::to_string(data.readingStreak);
+      }
+      renderer.drawText(F_SMALL, tx, ty, renderer.truncatedText(F_SMALL, label.c_str(), tw).c_str());
       ty += lhS + 4;
       for (const auto& l : renderer.wrappedText(F_TITLE, b.book.title.c_str(), tw, 2, EpdFontFamily::BOLD)) {
         renderer.drawText(F_TITLE, tx, ty, l.c_str(), true, EpdFontFamily::BOLD);
@@ -1306,6 +1321,7 @@ void HubActivity::renderTab(const int width, int y, const int bottom) {
     renderer.drawText(F_BODY, SIDE, contentTop, renderer.truncatedText(F_BODY, d.notice.c_str(), cw).c_str());
   }
   layoutPage(d, tabPageStarts[tabPage], contentTop, pagesBottom, width, true);
+  renderedTabPage = tabPage;
 
   // Footer: page and how to move.
   if (nPages > 1) {

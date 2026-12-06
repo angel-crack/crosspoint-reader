@@ -17,6 +17,7 @@
 #include <memory>
 
 #include "WifiCredentialStore.h"
+#include "network/ReadingLog.h"
 #include "network/EinkRootCerts.h"
 #include "network/EinkSleep.h"
 
@@ -44,7 +45,10 @@ struct Job {
   std::string path;  // under BASE
   std::string body;
   int code = 0;
+  std::string post;  // POST this JSON instead of a GET
 };
+constexpr const char* SESSIONS_PATH = "reading-sessions";
+size_t jobSessions = 0;  // queued reading sessions in this refresh's POST
 std::atomic<int> jobState{Idle};
 std::string jobToken;
 std::vector<Job> jobs;
@@ -61,7 +65,7 @@ std::string loadToken() {
   return t;
 }
 
-int get(const std::string& token, const std::string& path, std::string& out) {
+int get(const std::string& token, const std::string& path, std::string& out, const std::string* post = nullptr) {
   const std::string url = std::string(BASE) + path;
   freeink::SecureHttpClient http;
   http.setCACert(EINK_ROOT_CAS);
@@ -73,8 +77,9 @@ int get(const std::string& token, const std::string& path, std::string& out) {
   http.addHeader("Authorization", "Bearer " + token);
   http.addHeader("X-Firmware", "crosspoint " CROSSPOINT_VERSION);
   http.addHeader("X-Battery", std::to_string(powerManager.getBatteryPercentage()));
-  const int code = http.GET();
-  if (code == 200) out = http.getString();
+  if (post) http.addHeader("Content-Type", "application/json");
+  const int code = post ? http.POST(*post) : http.GET();
+  if (code >= 200 && code < 300) out = http.getString();
   http.end();
   if (out.size() > MAX_BODY) {
     out.clear();
@@ -91,7 +96,7 @@ void worker(void*) {
     if (einksleep::joinSavedWifi(false)) {
       constexpr time_t YEAR_2025 = 1735689600;
       if (time(nullptr) > YEAR_2025 || trustedtime::syncNow(8000)) {
-        for (auto& j : jobs) j.code = get(jobToken, j.path, j.body);
+        for (auto& j : jobs) j.code = get(jobToken, j.path, j.body, j.post.empty() ? nullptr : &j.post);
         jobCode = jobs.empty() ? 0 : jobs.front().code;
       } else {
         jobCode = -3;
@@ -118,13 +123,14 @@ bool saveFile(const std::string& body, const char* file) {
 
 bool saveCache(const std::string& body) { return saveFile(body, CACHE_FILE); }
 
-bool startJobs(std::vector<std::string> paths, const bool item) {
+bool startJobs(std::vector<std::string> paths, const bool item, std::string post = "") {
   jobToken = loadToken();
   if (jobToken.empty()) return false;
   WIFI_STORE.loadFromFile();
   if (WIFI_STORE.getCredentialCount() == 0) return false;
   jobs.clear();
-  for (auto& p : paths) jobs.push_back({std::move(p), "", 0});
+  for (auto& p : paths) jobs.push_back({std::move(p), "", 0, ""});
+  if (!post.empty()) jobs.insert(jobs.begin(), Job{SESSIONS_PATH, "", 0, std::move(post)});
   jobIsItem = item;
   jobCode = 0;
   jobState.store(Running, std::memory_order_release);
@@ -160,6 +166,12 @@ bool parse(const std::string& json, Data& out) {
   d.openTickets = doc["openTickets"].isNull() ? -1 : doc["openTickets"].as<int>();
   d.budgetPct = doc["budgetPct"].isNull() ? -1 : doc["budgetPct"].as<int>();
   d.spent = doc["spent"] | "";
+  JsonObjectConst rd = doc["reading"];
+  if (!rd.isNull()) {
+    d.readingMinutes = rd["minutes"] | -1;
+    d.readingGoal = rd["goal"] | 30;
+    d.readingStreak = rd["streak"] | 0;
+  }
   for (JsonObjectConst p : doc["pending"].as<JsonArrayConst>()) {
     if (d.pending.size() >= 3) break;
     d.pending.push_back({p["title"] | "", p["tag"] | ""});
@@ -267,13 +279,16 @@ bool maybeStart(const Data& current, const bool force) {
   if (!force) {
     if (startedOnce && millis() - lastStartMs < RETRY_MS) return false;
     const time_t now = time(nullptr);
-    if (current.valid && current.ts > 0 && now - current.ts < STALE_SECS && now >= current.ts) return false;
+    // A finished reading session makes the cache stale (Hoy shows today's reading).
+    if (!readinglog::pending() && current.valid && current.ts > 0 && now - current.ts < STALE_SECS && now >= current.ts) return false;
   }
   if (WiFi.getMode() != WIFI_MODE_NULL) return false;  // someone else owns the radio
   // Count this as a try even when it stops below, so the checks run every few minutes, not every loop.
   startedOnce = true;
   lastStartMs = millis();
-  return startJobs({"home", TAB_PATHS[0], TAB_PATHS[1]}, false);
+  // Reading sessions go first: the home summary that follows already counts them.
+  std::string sessions = readinglog::batch(jobSessions);
+  return startJobs({"home", TAB_PATHS[0], TAB_PATHS[1]}, false, std::move(sessions));
 }
 
 int take(Data& out) {
@@ -283,6 +298,11 @@ int take(Data& out) {
   jobState.store(Idle, std::memory_order_release);
   int changed = 0;
   for (auto& j : done) {
+    if (j.path == SESSIONS_PATH) {
+      if (j.code >= 200 && j.code < 300) readinglog::dropUploaded(jobSessions);
+      jobSessions = 0;
+      continue;
+    }
     if (j.code != 200 || j.body.empty()) continue;
     if (j.path == "home") {
       Data fresh;
@@ -326,6 +346,10 @@ void refreshOnTimerWake(const std::string& token) {
   if (token.empty() || (timerWakeFetchedAt > 0 && now >= timerWakeFetchedAt && now - timerWakeFetchedAt < TIMER_WAKE_SECS))
     return;
   std::string body;
+  size_t count = 0;
+  const std::string sessions = readinglog::batch(count);
+  if (count && get(token, SESSIONS_PATH, body, &sessions) / 100 == 2) readinglog::dropUploaded(count);
+  body.clear();
   if (get(token, "home", body) == 200) {
     Data check;
     if (parse(body, check) && saveCache(body)) timerWakeFetchedAt = now;

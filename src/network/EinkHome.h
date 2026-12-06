@@ -46,6 +46,9 @@ struct Data {
   int openTickets = -1;
   int budgetPct = -1;
   std::string spent;
+  int readingMinutes = -1;  // today, from the server (-1: unknown)
+  int readingGoal = 30;
+  int readingStreak = 0;
   std::vector<Pending> pending;
   std::vector<TabScreen> screens;
 };

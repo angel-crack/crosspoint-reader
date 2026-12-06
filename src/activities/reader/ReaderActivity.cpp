@@ -1,5 +1,10 @@
 #include "ReaderActivity.h"
 
+#if NEGX_HUB_UI
+#include "RecentBooksStore.h"
+#include "network/ReadingLog.h"
+#endif
+
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -129,6 +134,28 @@ void ReaderActivity::onExit() {
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
+#if NEGX_HUB_UI
+  // Reading habit: keep the session for eink.negentropix.app / MyLife.
+  if (readerSession.isEmitWorthy()) {
+    readinglog::Session s;
+    s.document = KOReaderDocumentId::calculate(bookPath);
+    for (const auto& b : RECENT_BOOKS.getBooks()) {
+      if (b.path == bookPath) {
+        s.title = b.title;
+        s.author = b.author;
+        break;
+      }
+    }
+    if (s.title.empty()) s.title = bookPath.substr(bookPath.find_last_of('/') + 1);
+    s.start = readerSession.startTime();
+    s.end = readerSession.endTime();
+    s.activeSeconds = readerSession.durationSeconds();
+    s.pages = readerSession.pagesTurned();
+    s.startBp = readerSession.startProgressBp();
+    s.endBp = readerSession.endProgressBp();
+    readinglog::record(s);
+  }
+#endif
   if (!readerSession.isEmitWorthy() || !pluginevents::anySubscriber(pluginevents::Event::ReaderSession)) {
     readerSession.reset();
     return;

@@ -62,6 +62,7 @@ class HubActivity final : public Activity {
   bool firstRenderDone = false;
   bool coversReady = false;
   int bookProgress = -1;
+  int localReadMinutes = 0;  // today, this reader (network/ReadingLog)
   int focus = 0;
   int page = 0;  // Trabajo / Vida
   int tabChanges = 0;
@@ -81,6 +82,7 @@ class HubActivity final : public Activity {
   einkhome::TabData tabData[2];
   std::string tenantFilter;  // Trabajo: "" = all tenants
   int tabPage = 0;
+  int renderedTabPage = -1;  // the page itemRefs belong to
   std::vector<int> tabPageStarts;  // first piece of each page; written by render
   struct ItemRef {
     std::string kind, id;
